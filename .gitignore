@@ -1,0 +1,8 @@
+data/
+outputs/
+.project-update/
+*.sqlite
+*.sqlite-*
+node_modules/
+.env
+.env.*
