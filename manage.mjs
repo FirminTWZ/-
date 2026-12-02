@@ -1,10 +1,10 @@
-import {existsSync,statSync,mkdirSync} from 'node:fs';
+import {existsSync,statSync,mkdirSync,openSync,writeFileSync,fsyncSync,closeSync,unlinkSync} from 'node:fs';
 import {dirname,resolve} from 'node:path';
 import {createInterface} from 'node:readline/promises';
 import {Writable} from 'node:stream';
 import {backup,DatabaseSync} from 'node:sqlite';
 import {ADMIN,audit,databaseVersion,dbPath,openDatabase,passwordHash,transaction,validPassword} from './db.mjs';
-import {writeAccount} from './accounts.mjs';
+import {initializeLocalAccounts,writeAccount} from './accounts.mjs';
 
 const [command,...args]=process.argv.slice(2);
 const fromStdin=args.includes('--password-stdin');
@@ -63,6 +63,30 @@ try {
       const {account}=writeAccount(db,null,ADMIN,{username:filename||'qingxie',display_name:'历史学系青年志愿者协会',initialPassword:password},true);
       console.log('已创建青协管理员账号 '+account.username+'。请用刚设置的密码登录服务器网页。');
     } finally {db.close();}
+  } else if(command==='init-departments') {
+    if(fromStdin||positional.length>1||filename?.startsWith('--'))
+      throw new Error('用法：node manage.mjs init-departments [私有清单路径]');
+    const db=openDatabase(), destination=filename&&resolve(filename);
+    let opened=false, terminalList='';
+    try {
+      if(!db.prepare('SELECT 1 FROM users WHERE department_id=?').get(ADMIN)) throw new Error('请先运行 node manage.mjs init 设置管理员账号');
+      const {created,conflicts}=initializeLocalAccounts(db,{includeAdmin:false,deliver(accounts){
+        const contents=['部门\t账号\t临时密码',...accounts.map(({account,temporary})=>
+          [account.display_name,account.username,temporary].join('\t'))].join('\n')+'\n';
+        if(!destination) {terminalList=contents;return;}
+        const fd=openSync(destination,'wx',0o600);
+        opened=true;
+        try {writeFileSync(fd,contents,'utf8');fsyncSync(fd);}
+        finally {closeSync(fd);}
+      }});
+      if(terminalList) process.stdout.write(terminalList);
+      if(created.length) console.log('已创建 '+created.length+' 个部门账号，首次登录须更改密码。'+(destination?'私有清单 '+destination:''));
+      else console.log('没有需要新建的部门账号。');
+      if(conflicts.length) console.warn('这些部门的预定账号名已被占用：'+conflicts.join('、'));
+    } catch(error) {
+      if(opened) unlinkSync(destination);
+      throw error;
+    } finally {db.close();}
   } else if(command==='reset-admin') {
     if(positional.length) throw new Error('用法：node manage.mjs reset-admin [--password-stdin]');
     if(!existsSync(dbPath())) throw new Error('数据库不存在，请先初始化');
@@ -103,7 +127,7 @@ try {
     } finally {restored.close();}
     console.log('数据库已恢复至新路径 '+target);
   } else {
-    throw new Error('用法：npm run manage -- init [账号] [--password-stdin] | reset-admin [--password-stdin] | backup <备份路径> | restore <备份路径>');
+    throw new Error('用法：npm run manage -- init [账号] [--password-stdin] | init-departments [私有清单路径] | reset-admin [--password-stdin] | backup <备份路径> | restore <备份路径>');
   }
 } catch(error) {
   console.error(error.message);

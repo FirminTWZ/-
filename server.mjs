@@ -94,12 +94,12 @@ function csrfOK(session,header) {
   return a.length===b.length&&timingSafeEqual(a,b);
 }
 const credentials = user => ({id:user.id,username:user.username,display_name:user.display_name,department_id:user.department_id,
-  department:user.department,admin:user.department_id===ADMIN,csrf:user.csrf});
+  department:user.department,admin:user.department_id===ADMIN,must_change:!!user.must_change,csrf:user.csrf});
 const cookie=(value,age,secure)=>'vol_session='+value+'; Path=/; HttpOnly; SameSite=Strict; Max-Age='+age+(secure?'; Secure':'');
 function session(db,req) {
   const token=(req.headers.cookie||'').match(/(?:^|;\s*)vol_session=([a-f0-9]{64})(?:;|$)/)?.[1];
   if(!token) return;
-  return db.prepare('SELECT u.id,u.username,u.display_name,u.department_id,d.name AS department,s.hash,s.csrf FROM sessions s JOIN users u ON u.id=s.user_id JOIN departments d ON d.id=u.department_id WHERE s.hash=? AND s.expires>? AND u.active=1')
+  return db.prepare('SELECT u.id,u.username,u.display_name,u.department_id,u.must_change,d.name AS department,s.hash,s.csrf FROM sessions s JOIN users u ON u.id=s.user_id JOIN departments d ON d.id=u.department_id WHERE s.hash=? AND s.expires>? AND u.active=1')
     .get(tokenHash(token),Date.now());
 }
 async function authenticate(db,res,input,secure) {
@@ -197,6 +197,9 @@ export function makeServer({db=openDatabase(),secure=process.env.VOL_HTTPS==='1'
         if((adminPage||businessPage||path==='/choose'||path==='/account')&&!user) {
           res.writeHead(302,{Location:'/login'});return res.end();
         }
+        if(user?.must_change&&path!=='/account') {
+          res.writeHead(302,{Location:'/account'});return res.end();
+        }
         if((adminPage||path==='/choose')&&!admin) throw new Problem(403,'此账号没有管理后台权限');
         return html?send(res,200,appPage(db,path,user),mime.html):notFound();
       }
@@ -215,6 +218,7 @@ export function makeServer({db=openDatabase(),secure=process.env.VOL_HTTPS==='1'
         ok();res.setHeader('Set-Cookie',cookie('',0,secure));
         return json(res,{ok:true});
       }
+      requireThat(!user.must_change,'请修改初始密码并重新登录后再继续',403);
       const [,api,mode,resource,part,extra]=path.split('/');
       if(api!=='api'||!['admin','business'].includes(mode)) return notFound();
       if(mode==='admin') requireThat(admin,'此账号没有管理后台权限',403);

@@ -5,14 +5,14 @@ import {clean,requireThat} from './business.mjs';
 export const randomPassword=()=>randomBytes(20).toString('base64url');
 const accountFields='id,department_id,username,display_name,active,must_change,created_at';
 const userByDepartment=(db,id)=>db.prepare('SELECT '+accountFields+' FROM users WHERE department_id=?').get(id);
-export function initializeLocalAccounts(db) {
+export function initializeLocalAccounts(db,{includeAdmin=true,deliver}={}) {
   return transaction(db,()=>{
     const created=[], conflicts=[];
-    const insert=db.prepare('INSERT INTO users(department_id,username,display_name,password_hash,must_change) VALUES(?,?,?,?,0)');
+    const insert=db.prepare('INSERT INTO users(department_id,username,display_name,password_hash,must_change) VALUES(?,?,?,?,1)');
     const used=db.prepare('SELECT 1 FROM users WHERE username=?');
     for(const {id,name} of db.prepare('SELECT id,name FROM departments ORDER BY id').all()) {
       const username=initialUsername(id);
-      if(!username||userByDepartment(db,id)) continue;
+      if(!username||!includeAdmin&&id===ADMIN||userByDepartment(db,id)) continue;
       if(used.get(username)) {conflicts.push(name);continue;}
       const temporary=randomPassword();
       insert.run(id,username,name,passwordHash(temporary));
@@ -20,6 +20,7 @@ export function initializeLocalAccounts(db) {
       audit(db,null,'创建账号','account',account.id,null,account);
       created.push({account,temporary});
     }
+    if(created.length) deliver?.(created);
     return {created,conflicts};
   });
 }
@@ -40,14 +41,15 @@ export function writeAccount(db,actor,department,data,bootstrap=false) {
     const reset=data.reset===true||!before;
     requireThat(!(reset&&department===ADMIN&&!bootstrap),'请在部门账号设置中修改青协账号密码，或在服务器上恢复');
     const temporary=reset?(data.initialPassword||randomPassword()):undefined;
+    const mustChange=+(reset&&(!bootstrap||!data.initialPassword));
     if(reset) requireThat(validPassword(temporary),'密码至少 8 个字符，且最多 256 字节');
     if(before) {
       db.prepare('UPDATE users SET username=?,display_name=?,active=? WHERE department_id=?').run(username,displayName,+active,department);
-      if(reset) db.prepare('UPDATE users SET password_hash=?,must_change=0 WHERE id=?').run(passwordHash(temporary),before.id);
+      if(reset) db.prepare('UPDATE users SET password_hash=?,must_change=? WHERE id=?').run(passwordHash(temporary),mustChange,before.id);
       if(reset||!active||before.username!==username) db.prepare('DELETE FROM sessions WHERE user_id=?').run(before.id);
     } else {
-      db.prepare('INSERT INTO users(department_id,username,display_name,password_hash,active,must_change) VALUES(?,?,?,?,?,0)')
-        .run(department,username,displayName,passwordHash(temporary),+active);
+      db.prepare('INSERT INTO users(department_id,username,display_name,password_hash,active,must_change) VALUES(?,?,?,?,?,?)')
+        .run(department,username,displayName,passwordHash(temporary),+active,mustChange);
     }
     const account=userByDepartment(db,department);
     audit(db,actor,reset?(before?'重置密码':'创建账号'):'修改账号','account',account.id,before,account);

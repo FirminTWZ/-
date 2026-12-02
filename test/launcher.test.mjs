@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {spawn,spawnSync} from 'node:child_process';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -37,7 +37,7 @@ async function launch(path) {
   }
 }
 
-test('本机启动初始化所有部门，可选改密后重启保留密码',async()=>{
+test('本机启动为新账号启用首次改密，并保留后续密码',async()=>{
   const directory=mkdtempSync(join(tmpdir(),'pku-launch-test-'));
   const path=join(directory,'platform.sqlite');
   const credentials=()=>{
@@ -58,7 +58,7 @@ test('本机启动初始化所有部门，可选改密后重启保留密码',asy
     assert.equal(seeded[12].username,'qt');
     for(const account of seeded) {
       assert.equal(account.username,initialUsername(account.department_id));
-      assert.equal(account.must_change,0);
+      assert.equal(account.must_change,1);
       assert.equal(checkPassword(passwords.get(account.username),account.password_hash),true);
     }
     const db=openDatabase(path);
@@ -115,6 +115,28 @@ test('服务器初始化和恢复使用管理员提供的密码，并避免输�
     assert.equal(setup.stdout.includes(setupPassword),false);
     assert.equal(read().username,'qingxie');
     assert.equal(checkPassword(setupPassword,read().password_hash),true);
+    const privateList=join(directory,'departments.txt');
+    const provision=run(['init-departments',privateList]);
+    assert.equal(provision.status,0,provision.stderr);
+    const manifest=readFileSync(privateList,'utf8');
+    const labels=manifest.trim().split('\n').slice(1).map(row=>row.split('\t'));
+    assert.equal(labels.length,12);
+    assert.equal(new Set(labels.map(row=>row[2])).size,12);
+    const db=new DatabaseSync(path,{readOnly:true});
+    try {
+      const saved=db.prepare('SELECT username,password_hash,must_change FROM users WHERE department_id<>9').all();
+      assert.equal(saved.length,12);
+      for(const account of saved) {
+        assert.equal(account.must_change,1);
+        const password=labels.find(row=>row[1]===account.username)[2];
+        assert.equal(checkPassword(password,account.password_hash),true);
+        assert.equal(provision.stdout.includes(password),false);
+      }
+    } finally {db.close();}
+    const repeated=run(['init-departments',privateList]);
+    assert.equal(repeated.status,0,repeated.stderr);
+    assert.match(repeated.stdout,/没有需要新建/);
+    assert.equal(readFileSync(privateList,'utf8'),manifest);
     assert.notEqual(run(['reset-admin','--password-stdin'],'bad\n').status,0);
     assert.equal(checkPassword(setupPassword,read().password_hash),true);
     const reset=run(['reset-admin','--password-stdin'],recoveredPassword+'\n');

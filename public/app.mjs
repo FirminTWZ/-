@@ -209,7 +209,7 @@ function showLogin() {
     errorAt(document.querySelector('#login-error'),'');
     try {
       user=await api('/api/login',{method:'POST',body:data(form)});
-      location.assign(user.admin?'/choose':'/business');
+      location.assign(user.must_change?'/account':user.admin?'/choose':'/business');
     } catch(error) {errorAt(document.querySelector('#login-error'),error.message);}
     finally {submit.disabled=false;}
   });
@@ -258,9 +258,11 @@ function wirePassword() {
   });
 }
 function showAccount() {
-  render(app,'<main class="choose account-page"><header class="pagehead"><div><h1>部门账号设置</h1><p>'+e(user.department)+'</p></div></header>'+
+  const required=user.must_change;
+  render(app,'<main class="choose account-page"><header class="pagehead"><div><h1>'+(required?'首次登录请修改密码':'部门账号设置')+'</h1><p>'+
+    e(user.department)+(required?' · 更新临时密码后，请使用新密码重新登录。':'')+'</p></div></header>'+
     panel('修改部门密码',passwordForm())+
-    '<div class="actions subsection">'+link(user.admin?'返回工作入口':'返回工作台',user.admin?'/choose':'/business')+
+    '<div class="actions subsection">'+(required?'':link(user.admin?'返回工作入口':'返回工作台',user.admin?'/choose':'/business'))+
     btn('退出登录','logout')+'</div></main>');
   wirePassword();onActions(app,{logout});
 }
@@ -996,7 +998,7 @@ async function accountsPage() {
         const payload={...data(form),active:form.elements.active.checked,reset:!!form.elements.reset?.checked};
         const saved=await post('accounts/'+id,payload,'PUT');
         dialog.close();
-        if(saved.temporary) showDialog('部门账号凭据','<p>临时密码仅在本次弹窗显示。请复制后交给部门负责人。关闭后可通过「管理账号」重新重置。</p>'+
+        if(saved.temporary) showDialog('部门账号凭据','<p>临时密码仅在本次弹窗显示。部门负责人须修改密码后才能进入系统。关闭后可通过「管理账号」重置。</p>'+
           field('部门账号',input('username',saved.account.username,'text','readonly'))+
           field('临时密码',input('password',saved.temporary,'text','readonly')));
         else notify('账号已保存');
@@ -1138,6 +1140,7 @@ async function start() {
     return;
   }
   if(locationPath==='/account') {showAccount();return;}
+  if(user.must_change) {location.replace('/account');return;}
   const defaultView=user.admin?'/choose':'/business';
   if(locationPath==='/'||locationPath==='/login') {location.replace(defaultView);return;}
   if(locationPath==='/choose') {showChoose();return;}
