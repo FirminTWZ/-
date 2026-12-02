@@ -1,10 +1,50 @@
 import {existsSync,statSync,mkdirSync} from 'node:fs';
 import {dirname,resolve} from 'node:path';
+import {createInterface} from 'node:readline/promises';
+import {Writable} from 'node:stream';
 import {backup,DatabaseSync} from 'node:sqlite';
-import {ADMIN,audit,databaseVersion,dbPath,openDatabase,passwordHash,transaction} from './db.mjs';
-import {randomPassword,writeAccount} from './accounts.mjs';
+import {ADMIN,audit,databaseVersion,dbPath,openDatabase,passwordHash,transaction,validPassword} from './db.mjs';
+import {writeAccount} from './accounts.mjs';
 
-const [command,filename]=process.argv.slice(2);
+const [command,...args]=process.argv.slice(2);
+const fromStdin=args.includes('--password-stdin');
+const positional=args.filter(arg=>arg!=='--password-stdin');
+const [filename]=positional;
+async function adminPassword() {
+  let value;
+  if(fromStdin) {
+    if(process.stdin.isTTY) throw new Error('请直接运行命令以使用隐藏输入，或通过标准输入传入密码');
+    const chunks=[];
+    let bytes=0;
+    for await(const chunk of process.stdin) {
+      bytes+=chunk.length;
+      if(bytes>258) throw new Error('密码最多 256 字节');
+      chunks.push(chunk);
+    }
+    value=Buffer.concat(chunks).toString('utf8').replace(/\r?\n$/,'');
+  } else {
+    if(!process.stdin.isTTY) throw new Error('请在 SSH 或服务器终端设置密码，自动部署可使用 --password-stdin');
+    const hiddenOutput=new Writable({write(_chunk,_encoding,done){done();}});
+    const prompt=createInterface({input:process.stdin,output:hiddenOutput,terminal:true,historySize:0});
+    const cancel=new AbortController();
+    prompt.on('SIGINT',()=>cancel.abort());
+    prompt.once('close',()=>cancel.abort());
+    const ask=async text=>{
+      process.stderr.write(text);
+      try {return await prompt.question('',{signal:cancel.signal});}
+      finally {process.stderr.write('\n');}
+    };
+    try {
+      value=await ask('设置青协管理员密码（输入时不显示）：');
+      if(value!==await ask('再次输入密码：')) throw new Error('两次输入的密码不一致');
+    } catch(error) {
+      if(cancel.signal.aborted) throw new Error('已取消密码设置');
+      throw error;
+    } finally {prompt.close();}
+  }
+  if(!validPassword(value)||/[\r\n\0]/.test(value)) throw new Error('密码至少 8 个字符，最多 256 字节，不含换行符');
+  return value;
+}
 async function snapshot(db,destination) {
   if(existsSync(destination)) throw new Error('目标文件已存在，请使用新的文件名');
   mkdirSync(dirname(destination),{recursive:true,mode:0o700});
@@ -16,23 +56,29 @@ async function snapshot(db,destination) {
 }
 try {
   if(command==='init') {
+    if(positional.length>1||filename?.startsWith('--')) throw new Error('用法：node manage.mjs init [账号] [--password-stdin]');
+    const password=await adminPassword();
     const db=openDatabase();
-    const result=writeAccount(db,null,ADMIN,{username:filename||'qingxie',display_name:'历史学系青年志愿者协会'},true);
-    console.log('青协部门账号 '+result.account.username+'\n随机初始密码 '+result.temporary);
-    db.close();
+    try {
+      const {account}=writeAccount(db,null,ADMIN,{username:filename||'qingxie',display_name:'历史学系青年志愿者协会',initialPassword:password},true);
+      console.log('已创建青协管理员账号 '+account.username+'。请用刚设置的密码登录服务器网页。');
+    } finally {db.close();}
   } else if(command==='reset-admin') {
+    if(positional.length) throw new Error('用法：node manage.mjs reset-admin [--password-stdin]');
     if(!existsSync(dbPath())) throw new Error('数据库不存在，请先初始化');
-    const db=openDatabase(), temporary=randomPassword();
-    const admin=transaction(db,()=>{
-      const user=db.prepare('SELECT id,username FROM users WHERE department_id=?').get(ADMIN);
-      if(!user) throw new Error('管理员尚未初始化');
-      db.prepare('UPDATE users SET password_hash=?,must_change=0 WHERE id=?').run(passwordHash(temporary),user.id);
-      db.prepare('DELETE FROM sessions WHERE user_id=?').run(user.id);
-      audit(db,null,'本机恢复管理员密码','account',user.id);
-      return user;
-    });
-    console.log('青协部门账号 '+admin.username+'\n重置后的密码 '+temporary);
-    db.close();
+    const password=await adminPassword();
+    const db=openDatabase();
+    try {
+      const admin=transaction(db,()=>{
+        const user=db.prepare('SELECT id,username FROM users WHERE department_id=?').get(ADMIN);
+        if(!user) throw new Error('管理员尚未初始化');
+        db.prepare('UPDATE users SET password_hash=?,must_change=0 WHERE id=?').run(passwordHash(password),user.id);
+        db.prepare('DELETE FROM sessions WHERE user_id=?').run(user.id);
+        audit(db,null,'本机恢复管理员密码','account',user.id);
+        return user;
+      });
+      console.log('已更新青协管理员账号 '+admin.username+' 的密码，并结束已有会话。');
+    } finally {db.close();}
   } else if(command==='backup'&&filename) {
     if(!existsSync(dbPath())) throw new Error('运行数据库不存在');
     const db=openDatabase(), target=resolve(filename);
@@ -57,7 +103,7 @@ try {
     } finally {restored.close();}
     console.log('数据库已恢复至新路径 '+target);
   } else {
-    throw new Error('用法：npm run manage -- init [账号] | reset-admin | backup <备份路径> | restore <备份路径>');
+    throw new Error('用法：npm run manage -- init [账号] [--password-stdin] | reset-admin [--password-stdin] | backup <备份路径> | restore <备份路径>');
   }
 } catch(error) {
   console.error(error.message);

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
-import {spawn} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -92,5 +92,34 @@ test('本机启动只为缺少账号的部门建号',async()=>{
     try {
       assert.deepEqual(updated.prepare('SELECT * FROM users WHERE department_id IN (1,9) ORDER BY department_id').all(),before);
     } finally {updated.close();}
+  } finally {rmSync(directory,{recursive:true,force:true});}
+});
+
+test('服务器初始化和恢复使用管理员提供的密码，并避免输出明文',()=>{
+  const directory=mkdtempSync(join(tmpdir(),'pku-server-credentials-'));
+  const path=join(directory,'platform.sqlite');
+  const run=(args,input)=>spawnSync(process.execPath,['manage.mjs',...args],{
+    cwd:new URL('..',import.meta.url),env:{...process.env,VOL_DB:path},input,encoding:'utf8',windowsHide:true
+  });
+  const read=()=>{
+    const db=new DatabaseSync(path,{readOnly:true});
+    try {return db.prepare('SELECT username,password_hash FROM users WHERE department_id=9').get();}
+    finally {db.close();}
+  };
+  const setupPassword='synthetic-cli-test-initial-pass';
+  const recoveredPassword='synthetic-cli-test-updated-pass';
+  try {
+    assert.notEqual(run(['init']).status,0);
+    const setup=run(['init','--password-stdin'],setupPassword+'\r\n');
+    assert.equal(setup.status,0,setup.stderr);
+    assert.equal(setup.stdout.includes(setupPassword),false);
+    assert.equal(read().username,'qingxie');
+    assert.equal(checkPassword(setupPassword,read().password_hash),true);
+    assert.notEqual(run(['reset-admin','--password-stdin'],'bad\n').status,0);
+    assert.equal(checkPassword(setupPassword,read().password_hash),true);
+    const reset=run(['reset-admin','--password-stdin'],recoveredPassword+'\n');
+    assert.equal(reset.status,0,reset.stderr);
+    assert.equal(reset.stdout.includes(recoveredPassword),false);
+    assert.equal(checkPassword(recoveredPassword,read().password_hash),true);
   } finally {rmSync(directory,{recursive:true,force:true});}
 });

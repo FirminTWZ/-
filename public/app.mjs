@@ -975,7 +975,7 @@ async function accountsPage() {
     {label:'项目数',key:'projects',render:r=>'<a href="'+withQuery(base+'/projects',{department:r.id})+'">'+r.projects+'</a>'},
     {label:'时长记录数',key:'hours',render:r=>'<a href="'+withQuery(base+'/hours',{department:r.id})+'">'+r.hours+'</a>'}
   ];
-  render(content,pagehead('部门管理','每个部门使用一个部门账号。')+
+  render(content,pagehead('部门管理','创建或重置部门账号后，可在弹窗查看并复制本次生成的临时密码。')+
     '<section class="panel">'+filters([search('名称或账号')])+table(result,cols,{
       actions:r=>btn(r.user_id?'管理账号':'创建账号','account|'+r.id,'small')})+'</section>');
   mountActions({account:async id=>{
@@ -996,9 +996,9 @@ async function accountsPage() {
         const payload={...data(form),active:form.elements.active.checked,reset:!!form.elements.reset?.checked};
         const saved=await post('accounts/'+id,payload,'PUT');
         dialog.close();
-        if(saved.temporary) showDialog('部门账号凭据','<p>请将账号和密码交给负责该部门填报的人员。</p>'+
+        if(saved.temporary) showDialog('部门账号凭据','<p>临时密码仅在本次弹窗显示。请复制后交给部门负责人。关闭后可通过「管理账号」重新重置。</p>'+
           field('部门账号',input('username',saved.account.username,'text','readonly'))+
-          field('当前密码',input('password',saved.temporary,'text','readonly')));
+          field('临时密码',input('password',saved.temporary,'text','readonly')));
         else notify('账号已保存');
         await refresh();
       } catch(error){errorAt(form.querySelector('.error'),error.message);}
