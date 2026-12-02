@@ -1,0 +1,96 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {once} from 'node:events';
+import {spawn} from 'node:child_process';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {checkPassword,initialUsername,openDatabase} from '../db.mjs';
+import {changePassword,writeAccount} from '../accounts.mjs';
+
+async function launch(path) {
+  const child=spawn(process.execPath,['launch-local.mjs','--no-browser'],{
+    cwd:new URL('..',import.meta.url),env:{...process.env,VOL_DB:path,VOL_PORT:'0'},windowsHide:true
+  });
+  const ended=once(child,'close');
+  let output='', errors='';
+  child.stderr.setEncoding('utf8').on('data',chunk=>{errors+=chunk;});
+  child.stdout.setEncoding('utf8');
+  let timer;
+  try {
+    await Promise.race([
+      new Promise(resolve=>{
+        child.stdout.on('data',chunk=>{
+          output+=chunk;
+          if (/http:\/\/127\.0\.0\.1:\d+\/login/.test(output)) resolve();
+        });
+      }),
+      ended.then(([code])=>{throw new Error('启动进程提前结束 '+code+' '+errors);}),
+      new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('等待启动超时 '+errors)),12000);})
+    ]);
+    return output;
+  } finally {
+    clearTimeout(timer);
+    child.kill();
+    await ended;
+  }
+}
+
+test('本机启动初始化所有部门，可选改密后重启保留密码',async()=>{
+  const directory=mkdtempSync(join(tmpdir(),'pku-launch-test-'));
+  const path=join(directory,'platform.sqlite');
+  const credentials=()=>{
+    const db=new DatabaseSync(path,{readOnly:true});
+    try {return db.prepare('SELECT department_id,username,password_hash,must_change FROM users ORDER BY department_id').all();}
+    finally {db.close();}
+  };
+  try {
+    const first=await launch(path);
+    assert.match(first,/已设置 13 个初始账号/);
+    const passwords=new Map(Array.from(first.matchAll(/账号 ([a-z0-9]+)　随机初始密码 ([A-Za-z0-9_-]+)/g),
+      ([,name,password])=>[name,password]));
+    assert.equal(passwords.size,13);
+    assert.equal(new Set(passwords.values()).size,13);
+    const seeded=credentials();
+    assert.equal(seeded.length,13);
+    assert.equal(seeded[8].username,'lsxxqnzyzxh');
+    assert.equal(seeded[12].username,'qt');
+    for(const account of seeded) {
+      assert.equal(account.username,initialUsername(account.department_id));
+      assert.equal(account.must_change,0);
+      assert.equal(checkPassword(passwords.get(account.username),account.password_hash),true);
+    }
+    const db=openDatabase(path);
+    try {
+      const other=db.prepare('SELECT id,department_id FROM users WHERE username=?').get('qt');
+      assert.throws(()=>changePassword(db,other,passwords.get('qt'),'Seven77'),/至少 8/);
+      changePassword(db,other,passwords.get('qt'),'Eight888');
+    } finally {db.close();}
+    const before=credentials();
+    assert.equal(before[12].must_change,0);
+    assert.equal(checkPassword('Eight888',before[12].password_hash),true);
+    const second=await launch(path);
+    assert.doesNotMatch(second,/个初始账号/);
+    assert.deepEqual(credentials(),before);
+  } finally {rmSync(directory,{recursive:true,force:true});}
+});
+
+test('本机启动只为缺少账号的部门建号',async()=>{
+  const directory=mkdtempSync(join(tmpdir(),'pku-launch-upgrade-'));
+  const path=join(directory,'platform.sqlite');
+  try {
+    const db=openDatabase(path);
+    writeAccount(db,null,9,{username:'existing-admin',display_name:'青协'},true);
+    writeAccount(db,null,1,{username:'existing-dept',display_name:'组织部'});
+    const before=db.prepare('SELECT * FROM users ORDER BY department_id').all();
+    db.close();
+    const output=await launch(path);
+    assert.match(output,/已设置 11 个初始账号/);
+    assert.doesNotMatch(output,/账号 existing-/);
+    const updated=new DatabaseSync(path,{readOnly:true});
+    try {
+      assert.deepEqual(updated.prepare('SELECT * FROM users WHERE department_id IN (1,9) ORDER BY department_id').all(),before);
+    } finally {updated.close();}
+  } finally {rmSync(directory,{recursive:true,force:true});}
+});
