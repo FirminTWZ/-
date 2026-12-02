@@ -10,6 +10,10 @@
 
 ## 服务器首次设置管理员
 
+已有私有初始账号清单时，在服务器项目目录使用正式数据库的 `VOL_DB` 配置，执行 `node manage.mjs import-initial-accounts /path/to/department-initial-accounts.json`。清单是包含各部门 `username` 和 `password` 的 JSON 数组，须保存在只有部署人员能访问的位置。该命令按清单创建缺少的账号，包括尚未创建的青协账号。每个导入的账号首次登录须改密。
+
+### 使用自设管理员密码和随机部门密码
+
 在服务器的 SSH 终端或控制台进入项目目录，使用和正式服务相同的 `VOL_DB` 路径，然后运行以下命令。命令提示输入并确认你自己设置的青协管理员密码，输入时隐藏。默认用户名为 `qingxie`，也可在 `init` 后加自定用户名。
 
 ~~~powershell

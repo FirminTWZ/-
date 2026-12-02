@@ -5,7 +5,7 @@ import {clean,requireThat} from './business.mjs';
 export const randomPassword=()=>randomBytes(20).toString('base64url');
 const accountFields='id,department_id,username,display_name,active,must_change,created_at';
 const userByDepartment=(db,id)=>db.prepare('SELECT '+accountFields+' FROM users WHERE department_id=?').get(id);
-export function initializeLocalAccounts(db,{includeAdmin=true,deliver}={}) {
+export function initializeLocalAccounts(db,{includeAdmin=true,deliver,passwords}={}) {
   return transaction(db,()=>{
     const created=[], conflicts=[];
     const insert=db.prepare('INSERT INTO users(department_id,username,display_name,password_hash,must_change) VALUES(?,?,?,?,1)');
@@ -14,7 +14,7 @@ export function initializeLocalAccounts(db,{includeAdmin=true,deliver}={}) {
       const username=initialUsername(id);
       if(!username||!includeAdmin&&id===ADMIN||userByDepartment(db,id)) continue;
       if(used.get(username)) {conflicts.push(name);continue;}
-      const temporary=randomPassword();
+      const temporary=passwords?passwords.get(username):randomPassword();
       insert.run(id,username,name,passwordHash(temporary));
       const account=userByDepartment(db,id);
       audit(db,null,'创建账号','account',account.id,null,account);

@@ -1,9 +1,9 @@
-import {existsSync,statSync,mkdirSync,openSync,writeFileSync,fsyncSync,closeSync,unlinkSync} from 'node:fs';
+import {existsSync,statSync,mkdirSync,openSync,readFileSync,writeFileSync,fsyncSync,closeSync,unlinkSync} from 'node:fs';
 import {dirname,resolve} from 'node:path';
 import {createInterface} from 'node:readline/promises';
 import {Writable} from 'node:stream';
 import {backup,DatabaseSync} from 'node:sqlite';
-import {ADMIN,audit,databaseVersion,dbPath,openDatabase,passwordHash,transaction,validPassword} from './db.mjs';
+import {ADMIN,audit,databaseVersion,dbPath,departments,initialUsername,openDatabase,passwordHash,transaction,validPassword} from './db.mjs';
 import {initializeLocalAccounts,writeAccount} from './accounts.mjs';
 
 const [command,...args]=process.argv.slice(2);
@@ -54,6 +54,24 @@ async function snapshot(db,destination) {
     if(check.prepare('PRAGMA integrity_check').get().integrity_check!=='ok') throw new Error('备份完整性检查失败');
   } finally {check.close();}
 }
+function readPresetPasswords(path) {
+  const file=statSync(path);
+  if(!file.isFile()||file.size>16384) throw new Error('请提供不超过 16 KB 的私有 JSON 清单');
+  let entries;
+  try {entries=JSON.parse(readFileSync(path,'utf8').replace(/^\uFEFF/,''));}
+  catch {throw new Error('无法读取私有 JSON 清单');}
+  const expected=new Set(departments.map((_,index)=>initialUsername(index+1)));
+  if(!Array.isArray(entries)||entries.length!==expected.size) throw new Error('私有清单须包含全部部门账号，每个账号只出现一次');
+  const passwords=new Map();
+  for(const entry of entries) {
+    if(!expected.delete(entry?.username)) throw new Error('私有清单含未知或重复的部门账号');
+    const value=entry.password;
+    if(typeof value!=='string'||[...value].length<6||Buffer.byteLength(value)>256||/[\u0000-\u001f\u007f]/.test(value))
+      throw new Error('预设临时密码须为至少 6 个字符，最多 256 字节，且不含控制字符');
+    passwords.set(entry.username,value);
+  }
+  return passwords;
+}
 try {
   if(command==='init') {
     if(positional.length>1||filename?.startsWith('--')) throw new Error('用法：node manage.mjs init [账号] [--password-stdin]');
@@ -62,6 +80,16 @@ try {
     try {
       const {account}=writeAccount(db,null,ADMIN,{username:filename||'qingxie',display_name:'历史学系青年志愿者协会',initialPassword:password},true);
       console.log('已创建青协管理员账号 '+account.username+'。请用刚设置的密码登录服务器网页。');
+    } finally {db.close();}
+  } else if(command==='import-initial-accounts') {
+    if(fromStdin||positional.length!==1||filename.startsWith('--'))
+      throw new Error('用法：node manage.mjs import-initial-accounts <私有 JSON 清单路径>');
+    const passwords=readPresetPasswords(filename);
+    const db=openDatabase();
+    try {
+      const {created,conflicts}=initializeLocalAccounts(db,{passwords});
+      console.log('已导入 '+created.length+' 个新账号。使用预设密码登录后须立即改密。');
+      if(conflicts.length) console.warn('这些部门的预定账号名已被占用：'+conflicts.join('、'));
     } finally {db.close();}
   } else if(command==='init-departments') {
     if(fromStdin||positional.length>1||filename?.startsWith('--'))
@@ -127,7 +155,7 @@ try {
     } finally {restored.close();}
     console.log('数据库已恢复至新路径 '+target);
   } else {
-    throw new Error('用法：npm run manage -- init [账号] [--password-stdin] | init-departments [私有清单路径] | reset-admin [--password-stdin] | backup <备份路径> | restore <备份路径>');
+    throw new Error('用法：npm run manage -- init [账号] [--password-stdin] | import-initial-accounts <私有 JSON 清单路径> | init-departments [私有清单路径] | reset-admin [--password-stdin] | backup <备份路径> | restore <备份路径>');
   }
 } catch(error) {
   console.error(error.message);

@@ -6,3 +6,4 @@ outputs/
 node_modules/
 .env
 .env.*
+department-initial-accounts.json

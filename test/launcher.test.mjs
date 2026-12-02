@@ -2,11 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {spawn,spawnSync} from 'node:child_process';
-import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
+import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {checkPassword,initialUsername,openDatabase} from '../db.mjs';
+import {checkPassword,departments,initialUsername,openDatabase} from '../db.mjs';
 import {changePassword,writeAccount} from '../accounts.mjs';
 
 async function launch(path) {
@@ -143,5 +143,41 @@ test('服务器初始化和恢复使用管理员提供的密码，并避免输�
     assert.equal(reset.status,0,reset.stderr);
     assert.equal(reset.stdout.includes(recoveredPassword),false);
     assert.equal(checkPassword(recoveredPassword,read().password_hash),true);
+  } finally {rmSync(directory,{recursive:true,force:true});}
+});
+
+test('导入私有清单为各部门设置预定临时密码，并保留后来更改的密码',()=>{
+  const directory=mkdtempSync(join(tmpdir(),'pku-preset-credentials-'));
+  const dbPath=join(directory,'platform.sqlite');
+  const manifest=join(directory,'departments.json');
+  const entries=departments.map((_,index)=>({username:initialUsername(index+1),password:'test-'+String(index).padStart(2,'0')}));
+  const run=()=>spawnSync(process.execPath,['manage.mjs','import-initial-accounts',manifest],{
+    cwd:new URL('..',import.meta.url),env:{...process.env,VOL_DB:dbPath},encoding:'utf8',windowsHide:true
+  });
+  try {
+    writeFileSync(manifest,JSON.stringify([...entries.slice(0,-1),entries[0]]));
+    assert.notEqual(run().status,0);
+    writeFileSync(manifest,JSON.stringify(entries));
+    const result=run();
+    assert.equal(result.status,0,result.stderr);
+    assert.match(result.stdout,/已导入 13 个新账号/);
+    const db=openDatabase(dbPath);
+    try {
+      const users=db.prepare('SELECT id,department_id,username,password_hash,must_change FROM users ORDER BY department_id').all();
+      assert.equal(users.length,entries.length);
+      for(const [index,user] of users.entries()) {
+        assert.equal(user.username,entries[index].username);
+        assert.equal(user.must_change,1);
+        assert.equal(checkPassword(entries[index].password,user.password_hash),true);
+        assert.equal(result.stdout.includes(entries[index].password),false);
+      }
+      changePassword(db,users.at(-1),entries.at(-1).password,'updated-test-pass');
+      const again=run();
+      assert.equal(again.status,0,again.stderr);
+      assert.match(again.stdout,/已导入 0 个新账号/);
+      const saved=db.prepare('SELECT must_change,password_hash FROM users WHERE id=?').get(users.at(-1).id);
+      assert.equal(saved.must_change,0);
+      assert.equal(checkPassword('updated-test-pass',saved.password_hash),true);
+    } finally {db.close();}
   } finally {rmSync(directory,{recursive:true,force:true});}
 });
