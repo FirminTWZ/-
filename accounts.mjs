@@ -4,7 +4,26 @@ import {clean,requireThat} from './business.mjs';
 
 export const randomPassword=()=>randomBytes(20).toString('base64url');
 const accountFields='id,department_id,username,display_name,active,must_change,created_at';
-const userByDepartment=(db,id)=>db.prepare('SELECT '+accountFields+' FROM users WHERE department_id=?').get(id);
+const userByDepartment=(db,id)=>db.prepare('SELECT '+accountFields+' FROM users WHERE department_id=? ORDER BY id LIMIT 1').get(id);
+function accountUsername(value) {
+  const username=clean(value);
+  requireThat(/^[a-zA-Z0-9][a-zA-Z0-9._-]{1,39}$/.test(username),'账号须为 2 至 40 位字母、数字、点、连字符或下划线，以字母或数字开头');
+  return username;
+}
+
+export function addAdministrator(db,name,password) {
+  const username=accountUsername(name);
+  requireThat(validPassword(password),'密码至少 8 个字符，且最多 256 字节');
+  return transaction(db,()=>{
+    requireThat(userByDepartment(db,ADMIN),'请先初始化青协管理员');
+    requireThat(!db.prepare('SELECT 1 FROM users WHERE username=?').get(username),'账号名称已被使用',409);
+    const {lastInsertRowid}=db.prepare('INSERT INTO users(department_id,username,display_name,password_hash,must_change) VALUES(?,?,?,?,1)')
+      .run(ADMIN,username,username,passwordHash(password));
+    const account=db.prepare('SELECT '+accountFields+' FROM users WHERE id=?').get(lastInsertRowid);
+    audit(db,null,'创建管理员账号','account',account.id,null,account);
+    return account;
+  });
+}
 export function initializeLocalAccounts(db,{includeAdmin=true,deliver,passwords}={}) {
   return transaction(db,()=>{
     const created=[], conflicts=[];
@@ -25,17 +44,16 @@ export function initializeLocalAccounts(db,{includeAdmin=true,deliver,passwords}
   });
 }
 export function accounts(db) {
-  return db.prepare("SELECT d.*,u.id AS user_id,u.username,u.display_name,u.active,u.created_at,(SELECT count(*) FROM projects p WHERE p.department_id=d.id AND p.deleted_at IS NULL) AS projects,(SELECT count(*) FROM hours h WHERE h.department_id=d.id AND h.deleted_at IS NULL) AS hours FROM departments d LEFT JOIN users u ON u.department_id=d.id ORDER BY d.id").all();
+  return db.prepare("SELECT d.*,u.id AS user_id,u.username,u.display_name,u.active,u.created_at,(SELECT count(*) FROM projects p WHERE p.department_id=d.id AND p.deleted_at IS NULL) AS projects,(SELECT count(*) FROM hours h WHERE h.department_id=d.id AND h.deleted_at IS NULL) AS hours FROM departments d LEFT JOIN users u ON u.id=(SELECT id FROM users WHERE department_id=d.id ORDER BY id LIMIT 1) ORDER BY d.id").all();
 }
 export function writeAccount(db,actor,department,data,bootstrap=false) {
   return transaction(db,()=>{
     requireThat(db.prepare('SELECT 1 FROM departments WHERE id=?').get(department),'部门不存在',404);
     const before=userByDepartment(db,department);
     if(bootstrap) requireThat(department===ADMIN&&!before,'管理员已初始化');
-    const username=clean(data.username??before?.username),displayName=clean(data.display_name??before?.display_name);
-    requireThat(/^[a-zA-Z0-9][a-zA-Z0-9._-]{1,39}$/.test(username),'账号须为 2 至 40 位字母、数字、点、连字符或下划线，以字母或数字开头');
+    const username=accountUsername(data.username??before?.username),displayName=clean(data.display_name??before?.display_name);
     requireThat(displayName&&displayName.length<=80,'请输入不超过 80 字的账号显示名称');
-    requireThat(!db.prepare('SELECT 1 FROM users WHERE username=? AND department_id<>?').get(username,department),'账号名称已被使用',409);
+    requireThat(!db.prepare('SELECT 1 FROM users WHERE username=? AND id<>?').get(username,before?.id??0),'账号名称已被使用',409);
     const active=typeof data.active==='boolean'?data.active:before?!!before.active:true;
     requireThat(department!==ADMIN||active,'超级管理员账号须保持启用');
     const reset=data.reset===true||!before;
@@ -44,7 +62,7 @@ export function writeAccount(db,actor,department,data,bootstrap=false) {
     const mustChange=+(reset&&(!bootstrap||!data.initialPassword));
     if(reset) requireThat(validPassword(temporary),'密码至少 8 个字符，且最多 256 字节');
     if(before) {
-      db.prepare('UPDATE users SET username=?,display_name=?,active=? WHERE department_id=?').run(username,displayName,+active,department);
+      db.prepare('UPDATE users SET username=?,display_name=?,active=? WHERE id=?').run(username,displayName,+active,before.id);
       if(reset) db.prepare('UPDATE users SET password_hash=?,must_change=? WHERE id=?').run(passwordHash(temporary),mustChange,before.id);
       if(reset||!active||before.username!==username) db.prepare('DELETE FROM sessions WHERE user_id=?').run(before.id);
     } else {

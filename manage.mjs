@@ -4,7 +4,7 @@ import {createInterface} from 'node:readline/promises';
 import {Writable} from 'node:stream';
 import {backup,DatabaseSync} from 'node:sqlite';
 import {ADMIN,audit,databaseVersion,dbPath,departments,initialUsername,openDatabase,passwordHash,transaction,validPassword} from './db.mjs';
-import {initializeLocalAccounts,writeAccount} from './accounts.mjs';
+import {addAdministrator,initializeLocalAccounts,writeAccount} from './accounts.mjs';
 
 const [command,...args]=process.argv.slice(2);
 const fromStdin=args.includes('--password-stdin');
@@ -81,6 +81,15 @@ try {
       const {account}=writeAccount(db,null,ADMIN,{username:filename||'qingxie',display_name:'历史学系青年志愿者协会',initialPassword:password},true);
       console.log('已创建青协管理员账号 '+account.username+'。请用刚设置的密码登录服务器网页。');
     } finally {db.close();}
+  } else if(command==='add-admin') {
+    if(positional.length!==1||filename.startsWith('--'))
+      throw new Error('用法：node manage.mjs add-admin 账号 [--password-stdin]');
+    const password=await adminPassword();
+    const db=openDatabase();
+    try {
+      const account=addAdministrator(db,filename,password);
+      console.log('已创建青协管理员账号 '+account.username+'。首次登录须修改密码。');
+    } finally {db.close();}
   } else if(command==='import-initial-accounts') {
     if(fromStdin||positional.length!==1||filename.startsWith('--'))
       throw new Error('用法：node manage.mjs import-initial-accounts <私有 JSON 清单路径>');
@@ -116,14 +125,16 @@ try {
       throw error;
     } finally {db.close();}
   } else if(command==='reset-admin') {
-    if(positional.length) throw new Error('用法：node manage.mjs reset-admin [--password-stdin]');
+    if(positional.length>1||filename?.startsWith('--')) throw new Error('用法：node manage.mjs reset-admin [账号] [--password-stdin]');
     if(!existsSync(dbPath())) throw new Error('数据库不存在，请先初始化');
     const password=await adminPassword();
     const db=openDatabase();
     try {
       const admin=transaction(db,()=>{
-        const user=db.prepare('SELECT id,username FROM users WHERE department_id=?').get(ADMIN);
-        if(!user) throw new Error('管理员尚未初始化');
+        const user=filename
+          ? db.prepare('SELECT id,username FROM users WHERE department_id=? AND username=?').get(ADMIN,filename)
+          : db.prepare('SELECT id,username FROM users WHERE department_id=? ORDER BY id LIMIT 1').get(ADMIN);
+        if(!user) throw new Error('找不到指定的青协管理员账号');
         db.prepare('UPDATE users SET password_hash=?,must_change=0 WHERE id=?').run(passwordHash(password),user.id);
         db.prepare('DELETE FROM sessions WHERE user_id=?').run(user.id);
         audit(db,null,'本机恢复管理员密码','account',user.id);
@@ -141,7 +152,7 @@ try {
     const db=new DatabaseSync(source,{readOnly:true});
     try {
       const version=db.prepare('PRAGMA user_version').get().user_version;
-      if(db.prepare('PRAGMA integrity_check').get().integrity_check!=='ok'||![1,databaseVersion].includes(version)) {
+      if(db.prepare('PRAGMA integrity_check').get().integrity_check!=='ok'||version<1||version>databaseVersion) {
         throw new Error('备份损坏或版本不符');
       }
       await snapshot(db,target);
@@ -155,7 +166,7 @@ try {
     } finally {restored.close();}
     console.log('数据库已恢复至新路径 '+target);
   } else {
-    throw new Error('用法：npm run manage -- init [账号] [--password-stdin] | import-initial-accounts <私有 JSON 清单路径> | init-departments [私有清单路径] | reset-admin [--password-stdin] | backup <备份路径> | restore <备份路径>');
+    throw new Error('用法：npm run manage -- init [账号] [--password-stdin] | add-admin 账号 [--password-stdin] | import-initial-accounts <私有 JSON 清单路径> | init-departments [私有清单路径] | reset-admin [账号] [--password-stdin] | backup <备份路径> | restore <备份路径>');
   }
 } catch(error) {
   console.error(error.message);

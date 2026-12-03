@@ -367,6 +367,23 @@ test('工作簿保护编号和普通文本，兼容共享字符串与日期数�
   assert.equal(importWorkbook(shared)[0].activity_date,new Date(Date.UTC(1899,11,30)+46359*86400000).toISOString().slice(0,10));
 });
 
+test('第二个青协管理员经首次改密进入后台，部门账号列表仍以原账号为准',async()=>{
+  const created=spawnSync(process.execPath,['manage.mjs','add-admin','extra-admin-test','--password-stdin'],{
+    cwd:new URL('..',import.meta.url),env:{...process.env,VOL_DB:dbFile},input:password+'\n',encoding:'utf8',windowsHide:true
+  });
+  assert.equal(created.status,0,created.stderr);
+  const secondary=await login('extra-admin-test','secondary-admin-permanent-123');
+  const me=expect(await request('me',secondary));
+  assert.equal(me.admin,true);
+  assert.equal(me.department_id,ADMIN);
+  expect(await request('admin/dashboard',secondary));
+  const original=db.prepare('SELECT id,username FROM users WHERE department_id=? ORDER BY id LIMIT 1').get(ADMIN);
+  assert.notEqual(original.username,me.username);
+  const departments=expect(await request('admin/accounts',secondary));
+  assert.equal(departments.items.filter(row=>row.id===ADMIN).length,1);
+  assert.ok(departments.items.some(row=>row.user_id===original.id));
+});
+
 test.after(async()=>{
   const copy=join(root,'backup.sqlite'), restored=join(root,'restored','platform.sqlite');
   const run=(command,file,path)=>spawnSync(process.execPath,['manage.mjs',command,file],{cwd:new URL('..',import.meta.url),encoding:'utf8',

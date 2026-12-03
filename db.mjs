@@ -48,7 +48,7 @@ export const projectDefaults = {
 };
 const initial = {options:Object.fromEntries(Object.keys(optionKeys).map(k=>[k,[]])),
   addresses:[], volunteerPattern:'', announcement:'', sessionHours:10};
-export const databaseVersion=2;
+export const databaseVersion=3;
 export function openDatabase(path = dbPath()) {
   if (path !== ':memory:') mkdirSync(dirname(path),{recursive:true,mode:0o700});
   const db = new DatabaseSync(path);
@@ -58,12 +58,13 @@ export function openDatabase(path = dbPath()) {
     if(version()===0) transaction(db,()=>{
       if(version()===0) db.exec(readFileSync(new URL('schema.sql',import.meta.url),'utf8'));
     });
-    if(version()===1) {
+    for(const previousVersion of [1,2]) {
+      if(version()!==previousVersion) continue;
       db.exec('PRAGMA foreign_keys=OFF');
       try {
         transaction(db,()=>{
-          if(version()!==1) return;
-          db.exec(readFileSync(new URL('schema-v2.sql',import.meta.url),'utf8'));
+          if(version()!==previousVersion) return;
+          db.exec(readFileSync(new URL(`schema-v${previousVersion+1}.sql`,import.meta.url),'utf8'));
           if(db.prepare('PRAGMA foreign_key_check').get()) throw new Error('数据库升级后外键校验失败');
         });
       } finally { db.exec('PRAGMA foreign_keys=ON'); }
