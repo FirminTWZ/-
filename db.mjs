@@ -71,6 +71,12 @@ export function openDatabase(path = dbPath()) {
     }
     if(version()!==databaseVersion) throw new Error('不支持的数据库版本');
     transaction(db,()=>{
+      db.exec(`CREATE TABLE IF NOT EXISTS project_hour_prefills (
+        project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+        rows_json TEXT NOT NULL,
+        saved_by INTEGER NOT NULL REFERENCES users(id)
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS hours_live_project ON hours(project_id,id DESC) WHERE deleted_at IS NULL;`);
       const insert=db.prepare('INSERT OR IGNORE INTO departments VALUES(?,?,?,?)');
       const updateGroup=db.prepare('UPDATE departments SET group_name=? WHERE id=? AND group_name<>?');
       departments.forEach((entry,index)=>{

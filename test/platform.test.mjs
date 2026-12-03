@@ -342,6 +342,66 @@ test('账号、项目、审核、批量时长、统计与导出端到端',ttl(),
   }),201);
   const sameName=expect(await request(volunteerQuery,admin)).items;
   assert.deepEqual(sameName.map(r=>r.hourId),[anonymousSecond.ids[0],anonymousId]);
+
+  const pendingProject=expect(await request('business/projects',two,'POST',{...project('预填转审核测试'),submit:true}),201);
+  const draftPath='business/projects/'+pendingProject.id+'/prefill';
+  expect(await request(draftPath,one),404);
+  assert.deepEqual(expect(await request(draftPath,two)).rows,[]);
+  const prefillRows=[record(pendingProject.id,'00004567',2,'2026-12-03','预填测试甲'),
+    record(pendingProject.id,'',1.5,'2026-12-05','预填测试乙')];
+  expect(await request(draftPath,two,'PUT',{version:pendingProject.version,
+    rows:[{...prefillRows[0],activity_date:'2026-12-04'}]}),400);
+  expect(await request(draftPath,two,'PUT',{version:pendingProject.version,rows:[prefillRows[0],prefillRows[0]]}),400);
+  const prefill=expect(await request(draftPath,two,'PUT',{version:pendingProject.version,rows:prefillRows}));
+  assert.equal(prefill.count,2);
+  assert.equal(expect(await request('admin/hours?project='+pendingProject.id,admin)).total,0);
+  assert.equal(expect(await request('admin/projects/'+pendingProject.id,admin)).prefillCount,2);
+  const reviewProject=(status,version)=>request('admin/projects/batch',admin,'POST',{status,items:[{id:pendingProject.id,version}]});
+  expect(await reviewProject('approved',pendingProject.version),409);
+  expect(await reviewProject('returned',prefill.version));
+  const returnedPrefill=expect(await request(draftPath,two));
+  assert.deepEqual(returnedPrefill.rows.map(row=>row.volunteer_number),['00004567',null]);
+  expect(await request('business/projects/batch',two,'POST',{status:'pending',items:[returnedPrefill]}));
+  const resubmitted=expect(await request(draftPath,two));
+  expect(await reviewProject('approved',resubmitted.version));
+  expect(await reviewProject('approved',resubmitted.version),409);
+  expect(await request(draftPath,two,'PUT',{version:resubmitted.version+1,rows:[]}),409);
+  const stagedProject=expect(await request('admin/projects/'+pendingProject.id+'?hours=1',admin));
+  assert.deepEqual([stagedProject.prefillCount,stagedProject.hourSummary.hours,stagedProject.hourSummary.records.total],[0,0,2]);
+  const previewPath='admin/beijing/'+pendingProject.id;
+  const beijing=expect(await request(previewPath,admin));
+  assert.deepEqual(beijing.volunteerRecords.items.map(row=>[row.volunteer_number,row.status]),[[null,'pending'],['00004567','pending']]);
+  assert.equal(expect(await request(previewPath+'?volunteers=0',admin)).volunteerRecords,null);
+  assert.equal(expect(await request('admin/hours?project='+pendingProject.id+'&status=approved',admin)).total,0);
+  const pendingRecords=expect(await request('admin/hours?project='+pendingProject.id+'&status=pending',admin));
+  expect(await request('admin/hours/batch',admin,'POST',{status:'approved',items:pendingRecords.items}));
+  assert.equal(expect(await request('admin/projects/'+pendingProject.id+'?hours=1',admin)).hourSummary.hours,3.5);
+  const zipEntries=buffer=>{
+    const entries=new Map();
+    for(let at=0;buffer.readUInt32LE(at)===0x04034b50;) {
+      const bytes=buffer.readUInt32LE(at+18), nameEnd=at+30+buffer.readUInt16LE(at+26);
+      const start=nameEnd+buffer.readUInt16LE(at+28), data=buffer.subarray(start,start+bytes);
+      entries.set(buffer.toString('utf8',at+30,nameEnd),buffer.readUInt16LE(at+8)===8?inflateRawSync(data):data);
+      at=start+bytes;
+    }
+    return entries;
+  };
+  for(const format of ['beijing','package']) {
+    const endpoint='admin/export/'+format+'?project='+pendingProject.id;
+    const sheets=async suffix=>{
+      const data=expect(await request(endpoint+suffix,admin));
+      return zipEntries(format==='package'?zipEntries(data).get('项目申报信息.xlsx'):data);
+    };
+    const included=await sheets('');
+    assert.match(included.get('xl/workbook.xml').toString(),/志愿者信息/);
+    assert.match(included.get('xl/worksheets/sheet4.xml').toString(),/00004567/);
+    const omitted=await sheets('&volunteers=0');
+    assert.doesNotMatch(omitted.get('xl/workbook.xml').toString(),/志愿者信息/);
+    assert.equal(omitted.has('xl/worksheets/sheet4.xml'),false);
+  }
+  const noPrefill=expect(await request('business/projects',two,'POST',{...project('不预填直接审批测试'),submit:true}),201);
+  expect(await request('admin/projects/batch',admin,'POST',{status:'approved',items:[noPrefill]}));
+  assert.equal(expect(await request('admin/hours?project='+noPrefill.id,admin)).total,0);
   expect(await request('logout',admin,'POST',{}));
   expect(await request('admin/dashboard',admin),401);
 });

@@ -1,5 +1,5 @@
 import {audit} from './db.mjs';
-import {clean,dateOK,getProject,listProjects,listHours,projectStatsRows,hourStatsRows,pageInfo,projectStates,hourStates,requireThat} from './business.mjs';
+import {clean,dateOK,getProject,listProjects,listHours,projectStatsRows,hourStatsRows,pageInfo,projectStates,hourStates,requireThat,projectVolunteerRecords} from './business.mjs';
 import {workbook,zip,importHeaders} from './xlsx.mjs';
 
 export function pageRows(rows,query={}) {
@@ -74,7 +74,7 @@ export function dashboard(db,scope) {
     count(DISTINCT volunteer_number) AS people,count(*) FILTER (WHERE volunteer_number IS NULL) AS unnumbered
     FROM hours WHERE deleted_at IS NULL AND status='approved'`+
     scoped+' GROUP BY department_id').all(...args);
-  const people=db.prepare("SELECT count(DISTINCT volunteer_number) AS n FROM hours WHERE deleted_at IS NULL AND status='approved'"+scoped).get(...args).n;
+  const people=scope!==null?hours[0]?.people??0:db.prepare("SELECT count(DISTINCT volunteer_number) AS n FROM hours WHERE deleted_at IS NULL AND status='approved'").get().n;
   const pendingHours=db.prepare("SELECT count(*) AS n FROM hours WHERE deleted_at IS NULL AND status='pending'"+scoped).get(...args).n;
   const projectByDepartment=new Map(projects.map(row=>[row.department_id,row]));
   const hoursByDepartment=new Map(hours.map(row=>[row.department_id,row]));
@@ -160,6 +160,10 @@ export function projectBook(projects) {
     {name:'岗位信息',textColumns:[0],rows:[['项目编号','排序','岗位名称','岗位人数','岗位描述','最小年龄','最大年龄'],...projects.flatMap(p=>p.positions.map(j=>[p.number,j.seq,j.name,j.headcount,j.description,j.age_min,j.age_max]))]}
   ];
 }
+function projectVolunteerSheet(db,id,name) {
+  return {name,textColumns:[1],rows:[['志愿者姓名','志愿者编号','志愿时长（小时）','活动日期','审批状态'],
+    ...projectVolunteerRecords(db,id).map(h=>[h.volunteer_name,h.volunteer_number??'',h.hours,h.activity_date,hourStates[h.status]])]};
+}
 function packageProject(db,project,sheets) {
   const files={'项目申报信息.xlsx':workbook(sheets)};
   const ids=[...(project.poster?[project.poster]:[]),...project.pictures];
@@ -183,8 +187,7 @@ export function exportData(db,user,scope,type,query) {
     requireThat(Number.isSafeInteger(id)&&id>0,'请选择要导出的项目');
     const project=getProject(db,id);
     name=project.number+'-志愿时长明细';
-    sheets=[{name:'项目时长明细',textColumns:[1],rows:[['志愿者姓名','志愿者编号','志愿时长（小时）','活动日期','审批状态'],
-      ...listHours(db,null,{project:id}).map(h=>[h.volunteer_name,h.volunteer_number??'',h.hours,h.activity_date,hourStates[h.status]])]}];
+    sheets=[projectVolunteerSheet(db,id,'项目时长明细')];
   } else if(type==='volunteers') {
     requireThat(scope===null,'无权导出全系志愿者资料',403);
     name='志愿者参与活动和累计时长';
@@ -215,6 +218,7 @@ export function exportData(db,user,scope,type,query) {
       ]);
       sheets[1]={name:'申报信息表',rows:[['字段','内容'],['基本信息',''],...fields.slice(0,-1),
         ['岗位信息',''],...positions,['培训信息',''],fields.at(-1)]};
+      if(query.project&&query.volunteers!=='0') sheets.push(projectVolunteerSheet(db,project.id,'志愿者信息'));
       name=projects[0].number+'-'+name;
     }
     if(type==='package') {

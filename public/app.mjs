@@ -24,7 +24,9 @@ const icons={home:'M3 9l5-5 5 5v6H3z M6 15v-4h4v4',folder:'M2 5h5l2 2h7v8H2z',cl
   review:'M3 2h10v13H3z M5 9l2 2 4-4',chart:'M2 2v13h13 M5 12V9 M8 12V6 M11 12V3',send:'M2 4l13-2-3 12-3-5-4 2V7z',
   gear:'M8 3v2 M8 12v2 M3 8h2 M11 8h2 M4 4l1 1 M11 11l1 1 M12 4l-1 1 M5 11l-1 1 M8 5a3 3 0 1 0 .01 0',
   list:'M5 4h8 M5 8h8 M5 12h8 M2 4h.1 M2 8h.1 M2 12h.1',plus:'M8 3v10 M3 8h10',menu:'M2 4h12 M2 8h12 M2 12h12',
-  arrow:'M2.5 8h10.5m-4-4 4 4-4 4',switch:'M2 5h11l-3-3m4 9H3l3 3',exit:'M8 3H3v10h5m-1-5h7m-3-3 3 3-3 3'};
+  arrow:'M2.5 8h10.5m-4-4 4 4-4 4',switch:'M2 5h11l-3-3m4 9H3l3 3',exit:'M8 3H3v10h5m-1-5h7m-3-3 3 3-3 3',
+  eye:'M1 8c3-5.3 11-5.3 14 0-3 5.3-11 5.3-14 0z M8 6a2 2 0 1 0 .01 0',
+  eyeOff:'M1.5 2l13 12m-3-2.6C7.9 13.4 3 11.9 1 8a8 8 0 0 1 3-3m2.4-1C10 3.3 13.3 5 15 8a9 9 0 0 1-1.4 1.8'};
 const icon=k=>'<svg viewBox="0 0 16 16" aria-hidden="true"><path d="'+icons[k]+'"/></svg>';
 const e=value=>String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
 const numberFormat=new Intl.NumberFormat('zh-CN',{maximumFractionDigits:2});
@@ -64,8 +66,111 @@ function pagehead(h,description='',actions='') {
 function panel(title,content,action='') {
   return '<section class="panel"><div class="panel-head"><h2>'+e(title)+'</h2>'+action+'</div>'+content+'</section>';
 }
+let activeSelect=null,selectSerial=0;
+document.addEventListener('pointerdown',event=>{
+  if(activeSelect&&!activeSelect.root.contains(event.target)) activeSelect.close();
+});
+function enhanceSelect(source) {
+  const root=document.createElement('span');
+  root.className='select-control';
+  const label=source.getAttribute('aria-label')||source.closest('.field')?.firstElementChild?.textContent||'选项';
+  const trigger=document.createElement('button');
+  trigger.type='button';
+  trigger.className='select-trigger';
+  trigger.setAttribute('aria-haspopup','listbox');
+  trigger.setAttribute('aria-expanded','false');
+  const list=document.createElement('div');
+  list.className='select-list';
+  list.id='select-list-'+(++selectSerial);
+  list.setAttribute('role','listbox');
+  list.setAttribute('aria-label',label);
+  list.tabIndex=-1;
+  list.hidden=true;
+  trigger.setAttribute('aria-controls',list.id);
+  source.before(root);
+  source.classList.add('select-source');
+  source.tabIndex=-1;
+  source.setAttribute('aria-hidden','true');
+  root.append(source,trigger,list);
+  const sync=()=>{
+    const selected=source.selectedOptions[0]?.textContent||'请选择';
+    trigger.textContent=selected;
+    trigger.disabled=source.disabled;
+    trigger.setAttribute('aria-label',label+' '+selected);
+  };
+  const close=(focus=false)=>{
+    list.hidden=true;
+    trigger.setAttribute('aria-expanded','false');
+    if(activeSelect?.root===root) activeSelect=null;
+    if(focus) trigger.focus();
+  };
+  function open(last=false) {
+    activeSelect?.close();
+    sync();
+    const entries=[...source.options].map((option,index)=>{
+      const entry=document.createElement('button');
+      entry.type='button';
+      entry.tabIndex=-1;
+      entry.textContent=option.textContent;
+      entry.disabled=option.disabled;
+      entry.setAttribute('role','option');
+      entry.setAttribute('aria-selected',String(option.selected));
+      entry.dataset.index=index;
+      return entry;
+    });
+    list.replaceChildren(...entries);
+    const bounds=trigger.getBoundingClientRect();
+    root.classList.toggle('select-above',window.innerHeight-bounds.bottom<Math.min(270,window.innerHeight*.45)&&
+      bounds.top>window.innerHeight-bounds.bottom);
+    list.hidden=false;
+    trigger.setAttribute('aria-expanded','true');
+    activeSelect={root,close};
+    const enabled=entries.filter(entry=>!entry.disabled);
+    const selected=enabled.find(entry=>entry.getAttribute('aria-selected')==='true');
+    (selected||(last?enabled.at(-1):enabled[0])||list).focus();
+  }
+  trigger.addEventListener('click',()=>list.hidden?open():close(true));
+  trigger.addEventListener('keydown',event=>{
+    if(!['ArrowDown','ArrowUp'].includes(event.key)) return;
+    event.preventDefault();
+    open(event.key==='ArrowUp');
+  });
+  list.addEventListener('click',event=>{
+    const option=event.target.closest('[data-index]');
+    if(!option) return;
+    const index=Number(option.dataset.index), changed=source.selectedIndex!==index;
+    source.selectedIndex=index;
+    if(changed) {
+      source.dispatchEvent(new Event('input',{bubbles:true}));
+      source.dispatchEvent(new Event('change',{bubbles:true}));
+    }
+    close(true);
+  });
+  list.addEventListener('keydown',event=>{
+    if(event.key==='Escape'||event.key==='Tab') {
+      if(event.key==='Escape') {event.preventDefault();event.stopPropagation();}
+      close(true);
+      return;
+    }
+    if(!['ArrowDown','ArrowUp','Home','End'].includes(event.key)) return;
+    event.preventDefault();
+    const choices=[...list.querySelectorAll('button:not(:disabled)')];
+    const current=choices.indexOf(document.activeElement);
+    const index=event.key==='Home'?0:event.key==='End'?choices.length-1:
+      (current+(event.key==='ArrowDown'?1:-1)+choices.length)%choices.length;
+    choices[index]?.focus();
+  });
+  source.addEventListener('change',sync);
+  source.addEventListener('invalid',event=>{
+    event.preventDefault();
+    if(list.hidden) open();
+  });
+  sync();
+}
 function render(target,html) {
+  if(activeSelect&&target.contains(activeSelect.root)) activeSelect.close();
   target.innerHTML=html;
+  target.querySelectorAll('select:not([multiple])').forEach(enhanceSelect);
   target.querySelectorAll('img[data-optional]').forEach(image=>{
     const hide=()=>{image.hidden=true;const fallback=image.parentElement.querySelector('[data-brand-fallback]');if(fallback) fallback.hidden=false;};
     image.addEventListener('error',hide,{once:true});
@@ -191,7 +296,7 @@ function showLogin() {
     '<form id="login-form">'+field('部门账号',input('username','','text','autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="40" required'),true)+
     '<div class="field"><label for="login-password">密码 <span class="required">*</span></label><div class="password-control">'+
     input('password','','password','id="login-password" autocomplete="current-password" required')+
-    '<button type="button" class="login-reveal" aria-controls="login-password" aria-label="显示密码" aria-pressed="false">显示</button></div></div>'+
+    '<button type="button" class="login-reveal" aria-controls="login-password" aria-label="显示密码" title="显示密码">'+icon('eye')+'</button></div></div>'+
     '<p class="error" id="login-error" role="alert" hidden></p><button type="submit" class="btn primary">登录</button></form>'+
     '<small>请使用青年志愿者协会分配的部门账号。</small></div></section></main>');
   const form=document.querySelector('#login-form'), reveal=form.querySelector('.login-reveal');
@@ -199,8 +304,10 @@ function showLogin() {
   reveal.addEventListener('click',()=>{
     const show=password.type==='password';
     password.type=show?'text':'password';
-    reveal.setAttribute('aria-pressed',String(show));
-    reveal.textContent=show?'隐藏':'显示';
+    const label=show?'隐藏密码':'显示密码';
+    reveal.setAttribute('aria-label',label);
+    reveal.title=label;
+    reveal.innerHTML=icon(show?'eyeOff':'eye');
   });
   form.addEventListener('submit',async event=>{
     event.preventDefault();
@@ -320,7 +427,6 @@ async function dashboard() {
     link(icon('clock')+'录入时长',base+'/hours/new','dashboard-secondary')+'</div></header>'+
     (d.announcement?'<p class="notice dashboard-notice">'+e(d.announcement)+'</p>':'')+
     '<div class="stats dashboard-stats">'+metrics.map(x=>metric(...x)).join('')+'</div>'+
-    (d.unnumbered?'<p class="stats-note">已审核记录中有 '+formatNumber(d.unnumbered)+' 人次未填志愿者编号，已计入人次和时长。</p>':'')+
     '<div class="stack"><div class="cols">'+panel('近期项目',simpleTable(['活动名称','部门','状态','更新时间'],projectRows,'暂无项目'),link('全部项目',base+'/projects','small'))+
     panel('近期时长记录',simpleTable(['志愿者','活动名称','小时','状态'],hourRows,'暂无时长记录'),link('全部记录',base+'/hours','small'))+'</div>'+
     (isAdmin?'<div class="cols">'+panel('各部门项目数量',bars(d.department.filter(row=>row.projectCount>0),'projectCount'))+
@@ -436,37 +542,121 @@ function publicProjectFields(p) {
     ['打卡规则',f.checkRule.join('、')],['志愿者招募范围',f.recruitment.join('、')],['志愿者保障',f.support.join('、')],
     ['活动描述',f.description],['是否需要观看培训视频',f.training?'是':'否'],['志愿北京项目编号',f.beijingCode]];
 }
-function projectHourPanel(project) {
-  const {hours,approved,records}=project.hourSummary;
+function projectHourTable(records,anchor) {
   const rows=records.items.map(h=>[e(h.activity_date),'<a href="'+base+'/hours/'+h.id+'">'+e(h.volunteer_name)+'</a>',
     e(h.volunteer_number??'—'),formatNumber(h.hours),badge(h.status,hourStates)]);
-  const jump=(label,page)=>link(label,withQuery(location.pathname,{...q,hourPage:page})+'#project-hours','small');
+  const jump=(label,page)=>link(label,withQuery(location.pathname,{...q,hourPage:page})+'#'+anchor,'small');
+  return simpleTable(['活动日期','志愿者姓名','志愿者编号','志愿时长（小时）','审批状态'],rows,'该项目暂无时长记录')+
+    (records.pages>1?'<div class="pager"><span>第 '+records.page+' / '+records.pages+' 页</span>'+
+      (records.page>1?jump('上一页',records.page-1):'')+(records.page<records.pages?jump('下一页',records.page+1):'')+'</div>':'');
+}
+function projectHourPanel(project) {
+  const {hours,approved,records}=project.hourSummary;
   return '<div id="project-hours">'+panel('志愿时长明细',
     '<dl class="project-hours-summary"><div><dt>总志愿时长（已审核通过）</dt><dd>'+formatNumber(hours)+' <small>小时</small></dd></div>'+
     '<div><dt>已审核通过记录</dt><dd>'+formatNumber(approved)+' <small>条</small></dd></div>'+
     '<div><dt>全部明细</dt><dd>'+formatNumber(records.total)+' <small>条</small></dd></div></dl>'+
-    simpleTable(['活动日期','志愿者姓名','志愿者编号','志愿时长（小时）','审批状态'],rows,'该项目暂无时长记录')+
-    (records.pages>1?'<div class="pager"><span>第 '+records.page+' / '+records.pages+' 页</span>'+
-      (records.page>1?jump('上一页',records.page-1):'')+(records.page<records.pages?jump('下一页',records.page+1):'')+'</div>':''),
+    projectHourTable(records,'project-hours'),
     link('导出时长 Excel',url('export/project-hours',{project:project.id})))+'</div>';
 }
 async function projectDetail(id,beijing=false) {
-  const item=beijing?await get('beijing/'+id):{project:await get('projects/'+id,isAdmin?{hours:'1',hourPage:q.hourPage}:undefined)};
+  const item=beijing?await get('beijing/'+id,{volunteers:q.volunteers,hourPage:q.hourPage}):
+    {project:await get('projects/'+id,isAdmin?{hours:'1',hourPage:q.hourPage}:undefined)};
   const p=item.project;
   const fields=item.fields||publicProjectFields(p);
   const caption=p.number+' · '+p.department+' · '+projectStates[p.status];
-  const buttons=beijing?link('导出申报信息',url('export/beijing',{project:p.id}),'primary')+
-    link('下载申报资料包',url('export/package',{project:p.id}))+link('项目详情',base+'/projects/'+p.id):
+  const withVolunteers=q.volunteers!=='0';
+  const downloadUrl=type=>url('export/'+type,{project:p.id,volunteers:q.volunteers});
+  const prefillable=!isAdmin&&['draft','pending','returned'].includes(p.status);
+  const buttons=beijing?link('导出申报信息',downloadUrl('beijing'),'primary')+
+    link('下载申报资料包',downloadUrl('package'))+link('项目详情',base+'/projects/'+p.id):
     activeActions('projects',p).replace(link('详情',base+'/projects/'+p.id,'small'),'')+
     (!isAdmin&&editable(p.status)?btn('提交审核','review|pending|'+p.id+'|'+p.version,'primary'):'')+
     (isAdmin?link('申报预览',base+'/beijing/'+p.id):'');
   render(content,pagehead(beijing?'申报预览 · '+p.name:p.name,caption,buttons)+'<div class="stack">'+
-    panel(beijing?'志愿北京申报资料':'项目资料',projectDescription(p,fields))+
+    panel(beijing?'志愿北京申报资料':'项目资料',projectDescription(p,fields),
+      beijing?'<label class="switch declaration-toggle"><input type="checkbox" id="include-volunteers"'+checked(withVolunteers)+
+        '>显示并下载志愿者信息</label>':'')+
     (p.hourSummary?projectHourPanel(p):'')+
+    (prefillable||p.prefillCount?panel('预填志愿时长',
+      '<p>已预填 '+formatNumber(p.prefillCount)+' 条。项目审核通过后，这些记录将进入时长待审核。</p>',
+      prefillable?link(p.prefillCount?'编辑预填时长':'预填时长（可选）',base+'/projects/'+p.id+'/prefill'):''):'')+
     (!beijing?(p.hourSummary?'':panel('关联志愿服务时长','<p class="muted">项目关联 '+p.linkedHours+' 条历史记录。</p>',
-      link('查看时长明细',withQuery(base+'/hours',{project:p.id}),'small')))+panel('审核与状态记录',historyTable(p.history,projectHistoryStates)):'')+'</div>');
-  if(location.hash==='#project-hours') document.querySelector('#project-hours')?.scrollIntoView();
+      link('查看时长明细',withQuery(base+'/hours',{project:p.id}),'small')))+panel('审核与状态记录',historyTable(p.history,projectHistoryStates)):
+      '<div id="project-volunteers"'+(withVolunteers?'':' hidden')+'>'+
+        (item.volunteerRecords?panel('志愿者信息',projectHourTable(item.volunteerRecords,'project-volunteers')):'')+'</div>')+'</div>');
+  if(['#project-hours','#project-volunteers'].includes(location.hash))
+    content.querySelector(location.hash)?.scrollIntoView();
+  if(beijing) {
+    const control=content.querySelector('#include-volunteers'), people=content.querySelector('#project-volunteers');
+    const exports=content.querySelectorAll('.pagehead a[href*="/export/"]');
+    let records=item.volunteerRecords;
+    control.addEventListener('change',async()=>{
+      people.hidden=!control.checked;
+      if(control.checked) delete q.volunteers;
+      else q.volunteers='0';
+      history.replaceState(null,'',withQuery(location.pathname,q)+(control.checked?location.hash:''));
+      exports.forEach((a,i)=>a.href=downloadUrl(i===0?'beijing':'package'));
+      if(!control.checked||records) return;
+      control.disabled=true;
+      people.textContent='正在加载志愿者信息…';
+      try {
+        records=(await get('beijing/'+id,{hourPage:q.hourPage})).volunteerRecords;
+        render(people,panel('志愿者信息',projectHourTable(records,'project-volunteers')));
+      } catch(error) {errorAt(people,error.message);}
+      finally {control.disabled=false;}
+    });
+  }
   mountActions({review:(status,id,version)=>reviewBatch('projects',status,[{id,version}]),remove:(id,v)=>removeRecord('projects',id,v)});
+}
+async function projectPrefill(id) {
+  const resource='projects/'+id+'/prefill', p=await get(resource);
+  const detail=base+'/projects/'+id;
+  const columns=[['活动日期','activity_date','date'],['志愿者姓名','volunteer_name','text','maxlength="100"'],
+    ['志愿者编号（选填）','volunteer_number','text','maxlength="80"'],
+    ['时长（小时）','hours','number','min="0" max="24" step="0.01"']];
+  const row=(record={})=>'<tr>'+columns.map(([label,name,type,attrs=''])=>'<td data-label="'+label+'">'+
+    input(name,record[name]??'',type,'aria-label="'+label+'" '+attrs+
+      (type==='date'?' min="'+e(p.service_first)+'" max="'+e(p.service_last)+'"':''))+'</td>').join('')+
+    '<td>'+btn('移除','prefill-remove','small danger')+'</td></tr>';
+  const body=p.editable?'<p class="prefill-hint">可选。项目获批后，已保存的记录会自动提交时长审核。</p>'+
+    (!p.service_first?'<p class="error">请先在项目中填写服务日期。</p>':'')+
+    '<form id="prefill-form"><div class="table-wrap hour-entry-table prefill-table"><table><thead><tr>'+
+    columns.map(([label])=>'<th scope="col">'+label+'</th>').join('')+'<th scope="col">操作</th></tr></thead>'+
+    '<tbody>'+((p.rows.length?p.rows:[{}]).map(row).join(''))+'</tbody></table></div>'+
+    '<p class="error" id="prefill-error" role="alert" hidden></p><div class="hour-entry-footer">'+btn('添加一行','prefill-add')+
+    '<div class="actions">'+link('返回项目',detail)+'<button class="btn primary" type="submit">保存预填时长</button></div></div></form>':
+    '<p>该项目已完成审核。</p>'+link('前往时长录入',base+'/hours/new');
+  render(content,pagehead('预填志愿时长',p.number+' · '+p.name,link('项目详情',detail))+panel('志愿者与时长',body));
+  if(!p.editable) return;
+  const form=content.querySelector('#prefill-form'), rows=form.querySelector('tbody'), save=form.querySelector('[type=submit]');
+  mountActions({
+    'prefill-add':()=>{
+      if(rows.children.length>=2000) throw new Error('最多可预填 2000 条时长记录');
+      rows.insertAdjacentHTML('beforeend',row());
+      rows.lastElementChild.querySelector('input').focus();
+    },
+    'prefill-remove':button=>{
+      button.closest('tr').remove();
+      if(!rows.children.length) rows.insertAdjacentHTML('beforeend',row());
+    }
+  });
+  form.addEventListener('submit',async event=>{
+    event.preventDefault();
+    if(save.disabled) return;
+    const values=[...rows.children].map(tr=>Object.fromEntries([...tr.querySelectorAll('input')].map(i=>[i.name,i.value.trim()])))
+      .filter(record=>Object.values(record).some(value=>value!==''));
+    save.disabled=true;
+    errorAt(form.querySelector('#prefill-error'),'');
+    try {
+      await post(resource,{version:p.version,rows:values},'PUT');
+      location.assign(detail);
+    } catch(error) {
+      const target=form.querySelector('#prefill-error');
+      errorAt(target,error.message);
+      target.scrollIntoView({block:'nearest'});
+    } finally {save.disabled=false;}
+  });
 }
 function defaultProject() {
   return {name:'',department_id:user.department_id,status:'draft',positions:[],poster:'',pictures:[],
@@ -543,7 +733,8 @@ async function projectForm(id) {
     panel('活动海报与图片','<div class="form-grid">'+attachments+'</div>')+
     '<p id="project-error" class="error" role="alert" hidden></p></div><div class="actions form-actions">'+
     (isAdmin?'<button class="btn primary" value="save">保存项目</button>':
-      '<button class="btn" value="draft">保存草稿或修改</button><button class="btn primary" value="submit">提交审核</button>')+'</div></form>');
+      '<button class="btn" value="draft">保存草稿或修改</button><button class="btn" value="prefill">保存并预填时长</button>'+
+      '<button class="btn primary" value="submit">提交审核</button>')+'</div></form>');
   const form=document.querySelector('#project-form'), jobs=form.querySelector('#jobs'), days=form.querySelector('#days');
   const renumber=()=>[...jobs.children].forEach((node,i)=>{node.querySelector('.job-number').textContent='岗位 '+(i+1);});
   renumber();
@@ -560,6 +751,7 @@ async function projectForm(id) {
     const cities=province==='original'?[f.region]:regions.projectRegions[province];
     form.elements.city.innerHTML=(cities.length>1?'<option value="">请选择地级行政区</option>':'')+
       options(cities.map(name=>[name,name]),cities.length===1?cities[0]:'');
+    form.elements.city.dispatchEvent(new Event('change',{bubbles:true}));
   });
   form.querySelector('.project-support').addEventListener('change',()=>{
     const choices=new FormData(form).getAll('support');
@@ -613,7 +805,7 @@ async function projectForm(id) {
     form.querySelectorAll('button[type=submit],.form-actions button').forEach(b=>b.disabled=true);
     try {
       const saved=await post(id?'projects/'+id:'projects',payload,id?'PUT':'POST');
-      location.assign(base+'/projects/'+saved.id);
+      location.assign(base+'/projects/'+saved.id+(destination==='prefill'?'/prefill':''));
     } catch(error) {
       const target=form.querySelector('#project-error');errorAt(target,error.message);target.scrollIntoView({block:'nearest'});
     } finally {form.querySelectorAll('.form-actions button').forEach(b=>b.disabled=false);}
@@ -1094,6 +1286,7 @@ async function refresh() {
     if(!module) return await dashboard();
     if(module==='projects') {
       if(id==='new'||id&&action==='edit') return await projectForm(id==='new'?null:id);
+      if(!isAdmin&&id&&action==='prefill') return await projectPrefill(id);
       return id?await projectDetail(id):await projectList();
     }
     if(module==='hours') {

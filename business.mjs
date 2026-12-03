@@ -233,6 +233,48 @@ function review(db,kind,id,user,from,to,note) {
 function statusNote(value) {
   return field(value,'审批意见',2000,false);
 }
+const prefillStates=['draft','pending','returned'];
+function savedPrefill(db,id) {
+  return db.prepare('SELECT rows_json,saved_by FROM project_hour_prefills WHERE project_id=?').get(id);
+}
+export function prefillCount(db,id) {
+  return db.prepare('SELECT json_array_length(rows_json) AS count FROM project_hour_prefills WHERE project_id=?').get(id)?.count??0;
+}
+export function getProjectPrefill(db,scope,id) {
+  const row=db.prepare('SELECT id,name,status,department_id,version,service_first,service_last FROM projects WHERE id=? AND deleted_at IS NULL').get(id);
+  requireThat(row&&row.department_id===scope,'项目不存在或无权访问',404);
+  return {...row,number:projectNumber(id),editable:prefillStates.includes(row.status),rows:JSON.parse(savedPrefill(db,id)?.rows_json??'[]')};
+}
+export function saveProjectPrefill(db,user,scope,id,input) {
+  return transaction(db,()=>{
+    const project=getProjectPrefill(db,scope,id);
+    requireThat(project.editable,'项目已完成审核，请在时长录入中办理',409);
+    requireThat(Number(input.version)===project.version,'项目已更新，请重新打开后编辑',409);
+    requireThat(Array.isArray(input.rows)&&input.rows.length<=2000,'最多可预填 2000 条时长记录');
+    const rows=input.rows.length?validHourRows(db,scope,input.rows.map(row=>row&&{
+      project_id:id,activity_date:row.activity_date,volunteer_name:row.volunteer_name,
+      volunteer_number:row.volunteer_number,hours:row.hours
+    }),true):[];
+    if(rows.length) {
+      const values=rows.map(({value:{activity_date,volunteer_name,volunteer_number,hours}})=>({activity_date,volunteer_name,volunteer_number,hours}));
+      db.prepare(`INSERT INTO project_hour_prefills VALUES (?,?,?)
+        ON CONFLICT(project_id) DO UPDATE SET rows_json=excluded.rows_json,saved_by=excluded.saved_by`)
+        .run(id,JSON.stringify(values),user.id);
+    } else db.prepare('DELETE FROM project_hour_prefills WHERE project_id=?').run(id);
+    db.prepare('UPDATE projects SET version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(id);
+    audit(db,user,'保存预填时长','project',id,{count:project.rows.length},{count:rows.length});
+    return {count:rows.length,version:project.version+1};
+  });
+}
+function submitProjectPrefill(db,id) {
+  const prefill=savedPrefill(db,id);
+  if(!prefill) return;
+  const rows=JSON.parse(prefill.rows_json).map(row=>({...row,project_id:id}));
+  const checked=validHourRows(db,null,rows);
+  const submitter=db.prepare('SELECT id,display_name FROM users WHERE id=?').get(prefill.saved_by);
+  for(const row of checked) addHour(db,submitter,row.value,'pending');
+  db.prepare('DELETE FROM project_hour_prefills WHERE project_id=?').run(id);
+}
 function saveProject(db,user,scope,id,data) {
   const admin=scope===null;
   const before=id?getProject(db,id,scope):null;
@@ -249,9 +291,16 @@ function saveProject(db,user,scope,id,data) {
   const item=validateProject(db,user,data,validationStatus,before);
   const conflict=db.prepare('SELECT id FROM projects WHERE department_id=? AND name=? AND deleted_at IS NULL AND id<>?').get(department,item.name,id||0);
   requireThat(!conflict,'同一部门下已存在同名项目',409);
-  const related=id?db.prepare('SELECT * FROM hours WHERE project_id=? AND deleted_at IS NULL').all(id):[];
-  requireThat(related.every(h=>item.dates.includes(h.activity_date)),
-    '已有时长记录超出修改后的服务日期，请先处理对应记录',409);
+  const moving=before&&department!==before.department_id;
+  if(before&&JSON.stringify(serviceDates(before.fields))!==JSON.stringify(item.dates)) {
+    const dates=new Set(item.dates);
+    const recorded=db.prepare('SELECT DISTINCT activity_date FROM hours WHERE project_id=? AND deleted_at IS NULL').all(id);
+    requireThat(recorded.every(h=>dates.has(h.activity_date)),
+      '已有时长记录超出修改后的服务日期，请先处理对应记录',409);
+    const prefill=savedPrefill(db,id);
+    requireThat(!prefill||JSON.parse(prefill.rows_json).every(h=>dates.has(h.activity_date)),
+      '预填时长超出修改后的服务日期，请先调整项目的预填时长',409);
+  }
   const fields=JSON.stringify(item.fields), first=item.dates[0]??null,last=item.dates.at(-1)??null;
   const reviewed=formal.includes(status);
   if(id) {
@@ -269,12 +318,14 @@ function saveProject(db,user,scope,id,data) {
   if(item.poster) addMedia.run(id,item.poster,'poster',0);
   item.pictures.forEach((media,i)=>addMedia.run(id,media,'picture',i));
   if(before?.status!==status) review(db,'project',id,user,before?.status??null,status,note);
-  if(before&&department!==before.department_id) {
+  if(moving) {
+    const related=db.prepare('SELECT * FROM hours WHERE project_id=? AND deleted_at IS NULL').all(id);
     for(const h of related) {
       db.prepare('UPDATE hours SET department_id=?,updated_at=CURRENT_TIMESTAMP,version=version+1 WHERE id=?').run(department,h.id);
       audit(db,user,'转移项目联动','hour',h.id,h,db.prepare('SELECT * FROM hours WHERE id=?').get(h.id));
     }
   }
+  if(reviewed&&before&&before.status!=='approved') submitProjectPrefill(db,id);
   const after=getProject(db,id);
   audit(db,user,before?'修改':'新增','project',id,before,after);
   return after;
@@ -300,6 +351,7 @@ function changeProject(db,user,before,status,note) {
   db.prepare("UPDATE projects SET status=?,updated_at=CURRENT_TIMESTAMP,version=version+1,reviewed_at=CASE WHEN ? THEN COALESCE(reviewed_at,CURRENT_TIMESTAMP) WHEN ? THEN reviewed_at END WHERE id=?")
     .run(status,+formal.includes(status),+(status==='archived'),before.id);
   review(db,'project',before.id,user,before.status,status,note);
+  if(formal.includes(status)) submitProjectPrefill(db,before.id);
   audit(db,user,'状态变更','project',before.id,before,getProject(db,before.id));
 }
 
@@ -342,10 +394,11 @@ function hourValidation(db,scope) {
     return projects.get(key);
   }};
 }
-function validateHour(db,scope,row,exclude=0,checks=hourValidation(db,scope)) {
+function validateHour(db,scope,row,exclude=0,checks=hourValidation(db,scope),prefill=false) {
   const project=checks.project(row);
   const old=exclude&&project.status==='archived'?db.prepare('SELECT project_id FROM hours WHERE id=?').get(exclude):null;
-  requireThat(formal.includes(project.status)||(project.status==='archived'&&old?.project_id===project.id&&scope===null),'请选择已审核且可办理时长的项目');
+  requireThat((prefill?prefillStates.includes(project.status):formal.includes(project.status))||
+    (project.status==='archived'&&old?.project_id===project.id&&scope===null),'请选择已审核且可办理时长的项目');
   const activity_date=clean(row.activity_date);
   requireThat(dateOK(activity_date)&&project.dates.has(activity_date),'活动日期须在项目服务日期内');
   const volunteer_name=field(row.volunteer_name,'志愿者姓名',100);
@@ -359,7 +412,7 @@ function validateHour(db,scope,row,exclude=0,checks=hourValidation(db,scope)) {
   return {project_id:project.id,project_name:project.name,department_id:project.department_id,activity_date,volunteer_name,
     volunteer_number,centihours,hours:centihours/100,mismatch:scope===null&&!!canonical&&canonical.name!==volunteer_name};
 }
-export function previewHours(db,scope,rows) {
+function checkHourRows(db,scope,rows,prefill=false) {
   requireThat(Array.isArray(rows)&&rows.length>0&&rows.length<=2000,'每批须为 1 至 2000 条记录');
   const seen=new Set(), names=new Map();
   const checks=hourValidation(db,scope);
@@ -367,7 +420,7 @@ export function previewHours(db,scope,rows) {
     try {
       requireThat(row&&typeof row==='object','记录格式无效');
       requireThat(!row.import_error,row.import_error);
-      const value=validateHour(db,scope,row,0,checks);
+      const value=validateHour(db,scope,row,0,checks,prefill);
       const identity=value.volunteer_number?[value.volunteer_number]:[null,value.volunteer_name,value.centihours];
       const key=JSON.stringify([value.project_id,value.activity_date,...identity]);
       requireThat(!seen.has(key),'同一批次包含重复记录');
@@ -380,6 +433,13 @@ export function previewHours(db,scope,rows) {
       return {line:row?.line||i+1,error:error.message};
     }
   });
+}
+export const previewHours=(db,scope,rows)=>checkHourRows(db,scope,rows);
+function validHourRows(db,scope,rows,prefill=false) {
+  const checked=checkHourRows(db,scope,rows,prefill);
+  const errors=checked.filter(r=>r.error);
+  if(errors.length) throw new Problem(400,errors.slice(0,6).map(r=>'第 '+r.line+' 行 '+r.error).join('；'));
+  return checked;
 }
 function addHour(db,user,value,status) {
   if(value.volunteer_number)
@@ -394,9 +454,7 @@ function addHour(db,user,value,status) {
 export function addHours(db,user,scope,rows,status) {
   requireThat((scope===null?['draft','pending','approved']:['draft','pending']).includes(status),'时长状态无效');
   return transaction(db,()=>{
-    const checked=previewHours(db,scope,rows);
-    const errors=checked.filter(r=>r.error);
-    if(errors.length) throw new Problem(400,errors.slice(0,6).map(r=>'第 '+r.line+' 行 '+r.error).join('；'));
+    const checked=validHourRows(db,scope,rows);
     return {ids:checked.map(r=>addHour(db,user,r.value,status)),warnings:checked.filter(r=>r.warning).length};
   });
 }
@@ -434,6 +492,12 @@ export function listHours(db,departmentId,query={},limit=null,paged=false) {
 export function projectHourSummary(db,id,query={}) {
   const {centihours,approved}=db.prepare("SELECT coalesce(sum(centihours),0) AS centihours,count(*) AS approved FROM hours WHERE project_id=? AND status='approved' AND deleted_at IS NULL").get(id);
   return {hours:centihours/100,approved,records:listHours(db,null,{project:id,page:query.hourPage},null,true)};
+}
+export function projectVolunteerRecords(db,id,pagination=null) {
+  const columns='id,activity_date,volunteer_name,volunteer_number,centihours/100.0 AS hours,status';
+  const where=['project_id=?','deleted_at IS NULL'];
+  if(pagination) return sqlPage(db,columns,' FROM hours',where,[id],'id DESC',pagination,row=>row);
+  return db.prepare('SELECT '+columns+' FROM hours WHERE '+where.join(' AND ')+' ORDER BY id DESC').all(id);
 }
 export function getHour(db,id,scope=null) {
   const row=db.prepare(hourBase+' WHERE h.id=? AND h.deleted_at IS NULL').get(id);

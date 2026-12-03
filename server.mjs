@@ -5,6 +5,7 @@ import {readFileSync,existsSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {ADMIN,audit,checkLoginPassword,openDatabase,projectDefaults,settings,tokenHash,transaction} from './db.mjs';
 import {Problem,requireThat,clean,dateOK,listProjects,projectOptions,searchProjects,getProject,projectHourSummary,writeProject,archiveOrDeleteProject,listHours,getHour,editHour,
+  getProjectPrefill,saveProjectPrefill,prefillCount,projectVolunteerRecords,
   deleteHour,addHours,previewHours,batch,uploadImage} from './business.mjs';
 import {accounts,changePassword,editSettings,writeAccount} from './accounts.mjs';
 import {importWorkbook,workbook} from './xlsx.mjs';
@@ -242,6 +243,10 @@ export function makeServer({db=openDatabase(),secure=process.env.VOL_HTTPS==='1'
         }
       }
       if(resource==='projects') {
+        if(scope!==null&&id&&extra==='prefill') {
+          if(method==='GET') return json(res,getProjectPrefill(db,scope,id));
+          if(method==='PUT') return json(res,saveProjectPrefill(db,user,scope,id,await readJson(req,1500000)));
+        }
         if(method==='GET'&&!part) {
           const paged=!q.sort&&!dateOK(q.from)&&!dateOK(q.to);
           return json(res,paged?listProjects(db,scope,q,null,true):pageRows(listProjects(db,scope,q),q));
@@ -252,7 +257,7 @@ export function makeServer({db=openDatabase(),secure=process.env.VOL_HTTPS==='1'
           const p=getProject(db,id,scope);
           const linkedHours=db.prepare('SELECT count(*) AS n FROM hours WHERE project_id=?').get(id).n;
           const summary=scope===null&&q.hours==='1'?projectHourSummary(db,id,q):null;
-          return json(res,{...p,linkedHours,...(summary?{hourSummary:summary}:{})});
+          return json(res,{...p,linkedHours,prefillCount:prefillCount(db,id),...(summary?{hourSummary:summary}:{})});
         }
         if(method==='POST'&&!part) return json(res,writeProject(db,user,scope,null,await readJson(req)),201);
         if(method==='POST'&&part==='batch'&&!extra) return json(res,batch(db,user,scope,'project',await readJson(req)));
@@ -277,7 +282,8 @@ export function makeServer({db=openDatabase(),secure=process.env.VOL_HTTPS==='1'
       if(scope!==null) return notFound();
       if(resource==='beijing'&&id&&method==='GET'&&!extra) {
         const project=getProject(db,id);
-        return json(res,{project,fields:beijingFields(project)});
+        const volunteerRecords=q.volunteers==='0'?null:projectVolunteerRecords(db,id,{page:q.hourPage});
+        return json(res,{project,fields:beijingFields(project),volunteerRecords});
       }
       if(resource==='accounts'&&!extra) {
         if(method==='GET'&&!part) return json(res,pageRows(accounts(db).filter(d=>!q.q||[d.name,d.username,d.display_name].some(x=>String(x||'').includes(q.q))),q));
