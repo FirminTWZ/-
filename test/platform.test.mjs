@@ -402,6 +402,37 @@ test('账号、项目、审核、批量时长、统计与导出端到端',ttl(),
   const noPrefill=expect(await request('business/projects',two,'POST',{...project('不预填直接审批测试'),submit:true}),201);
   expect(await request('admin/projects/batch',admin,'POST',{status:'approved',items:[noPrefill]}));
   assert.equal(expect(await request('admin/hours?project='+noPrefill.id,admin)).total,0);
+  const incomplete=project('预填提交时检查项目必填字段');
+  incomplete.fields.description='待补充';
+  expect(await request('business/projects',two,'POST',{...incomplete,prepareSubmission:true}),400);
+  const unfinished=expect(await request('business/projects',two,'POST',incomplete),201);
+  const unfinishedPrefill='business/projects/'+unfinished.id+'/prefill';
+  expect(await request(unfinishedPrefill,two,'PUT',{
+    version:unfinished.version,rows:[record(unfinished.id)],submit:true
+  }),400);
+  const unchanged=expect(await request(unfinishedPrefill,two));
+  assert.deepEqual([unchanged.status,unchanged.version,unchanged.rows],['draft',unfinished.version,[]]);
+  const draftForPrefill=expect(await request('business/projects',two,'POST',{
+    ...project('先预填再提交审核测试'),prepareSubmission:true
+  }),201);
+  assert.equal(draftForPrefill.status,'draft');
+  const prefillSubmitPath='business/projects/'+draftForPrefill.id+'/prefill';
+  expect(await request(prefillSubmitPath,two,'PUT',{version:draftForPrefill.version,rows:[],submit:true}),400);
+  const savedAndSubmitted=expect(await request(prefillSubmitPath,two,'PUT',{
+    version:draftForPrefill.version,rows:[record(draftForPrefill.id)],submit:true
+  }));
+  const awaitingReview=expect(await request('admin/projects/'+draftForPrefill.id,admin));
+  assert.equal(awaitingReview.status,'pending');
+  assert.equal(awaitingReview.version,savedAndSubmitted.version);
+  assert.equal(awaitingReview.prefillCount,1);
+  assert.ok(awaitingReview.submitted_at);
+  assert.equal(expect(await request('admin/hours?project='+draftForPrefill.id,admin)).total,0);
+  expect(await request(prefillSubmitPath,two,'PUT',{
+    version:awaitingReview.version,rows:[],submit:true
+  }),409);
+  expect(await request('admin/projects/batch',admin,'POST',{status:'approved',items:[awaitingReview]}));
+  const queuedHours=expect(await request('admin/hours?project='+draftForPrefill.id,admin)).items;
+  assert.deepEqual(queuedHours.map(item=>item.status),['pending']);
   expect(await request('logout',admin,'POST',{}));
   expect(await request('admin/dashboard',admin),401);
 });

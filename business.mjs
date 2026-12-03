@@ -248,9 +248,12 @@ export function getProjectPrefill(db,scope,id) {
 export function saveProjectPrefill(db,user,scope,id,input) {
   return transaction(db,()=>{
     const project=getProjectPrefill(db,scope,id);
+    const submit=input.submit===true;
     requireThat(project.editable,'项目已完成审核，请在时长录入中办理',409);
     requireThat(Number(input.version)===project.version,'项目已更新，请重新打开后编辑',409);
+    requireThat(!submit||editable.includes(project.status),'该项目已提交审核，请刷新后操作',409);
     requireThat(Array.isArray(input.rows)&&input.rows.length<=2000,'最多可预填 2000 条时长记录');
+    requireThat(!submit||input.rows.length>0,'请至少预填一条时长记录');
     const rows=input.rows.length?validHourRows(db,scope,input.rows.map(row=>row&&{
       project_id:id,activity_date:row.activity_date,volunteer_name:row.volunteer_name,
       volunteer_number:row.volunteer_number,hours:row.hours
@@ -261,8 +264,9 @@ export function saveProjectPrefill(db,user,scope,id,input) {
         ON CONFLICT(project_id) DO UPDATE SET rows_json=excluded.rows_json,saved_by=excluded.saved_by`)
         .run(id,JSON.stringify(values),user.id);
     } else db.prepare('DELETE FROM project_hour_prefills WHERE project_id=?').run(id);
-    db.prepare('UPDATE projects SET version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(id);
     audit(db,user,'保存预填时长','project',id,{count:project.rows.length},{count:rows.length});
+    if(submit) submitProjectForReview(db,user,getProject(db,id,scope),'');
+    else db.prepare('UPDATE projects SET version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(id);
     return {count:rows.length,version:project.version+1};
   });
 }
@@ -287,7 +291,8 @@ function saveProject(db,user,scope,id,data) {
   requireThat(Object.hasOwn(projectStates,status),'项目状态无效');
   requireThat(!admin||status!=='archived'||before,'请先建立项目，再归档');
   const note=before?.status!==status?statusNote(data.note):'';
-  const validationStatus=status==='archived'?(before?.reviewed_at?'approved':'draft'):status;
+  const validationStatus=!admin&&data.prepareSubmission===true?'pending':
+    status==='archived'?(before?.reviewed_at?'approved':'draft'):status;
   const item=validateProject(db,user,data,validationStatus,before);
   const conflict=db.prepare('SELECT id FROM projects WHERE department_id=? AND name=? AND deleted_at IS NULL AND id<>?').get(department,item.name,id||0);
   requireThat(!conflict,'同一部门下已存在同名项目',409);
@@ -353,6 +358,11 @@ function changeProject(db,user,before,status,note) {
   review(db,'project',before.id,user,before.status,status,note);
   if(formal.includes(status)) submitProjectPrefill(db,before.id);
   audit(db,user,'状态变更','project',before.id,before,getProject(db,before.id));
+}
+function submitProjectForReview(db,user,project,note) {
+  validateProject(db,user,project,'pending',project);
+  db.prepare('UPDATE projects SET submitted_at=CURRENT_TIMESTAMP,submitted_by=? WHERE id=?').run(user.id,project.id);
+  changeProject(db,user,project,'pending',note);
 }
 
 export function parseHours(value) {
@@ -554,11 +564,8 @@ export function batch(db,user,scope,kind,data) {
       if(status==='pending') requireThat(editable.includes(before.status),'只能提交草稿或退回的记录',409);
       else if(status!=='archived') requireThat(before.status==='pending','所选记录须全部为待审核状态',409);
       if(isProject) {
-        if(status==='pending') {
-          validateProject(db,user,before,status,before);
-          db.prepare('UPDATE projects SET submitted_at=CURRENT_TIMESTAMP,submitted_by=? WHERE id=?').run(user.id,id);
-        }
-        changeProject(db,user,before,status,note);
+        if(status==='pending') submitProjectForReview(db,user,before,note);
+        else changeProject(db,user,before,status,note);
       } else {
         if(checks) validateHour(db,scope,before,id,checks);
         db.prepare("UPDATE hours SET status=?,updated_at=CURRENT_TIMESTAMP,version=version+1,reviewed_at=CASE WHEN ? THEN CURRENT_TIMESTAMP END,submitted_at=CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE submitted_at END,submitted_by=CASE WHEN ? THEN ? ELSE submitted_by END WHERE id=?")

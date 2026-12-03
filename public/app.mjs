@@ -200,6 +200,21 @@ function ask({title,body='',confirm='确认',prompt='',hint='',required=false}) 
     dialog.showModal();
   });
 }
+function chooseProjectSubmission(prefillCount=0) {
+  return new Promise(resolve=>{
+    const direct=prefillCount?'沿用预填并提交':'不预填，直接提交';
+    render(dialog,'<form method="dialog" class="dialog-body"><h2 id="dialog-title">提交项目审核</h2>'+
+      '<p>提交后，项目将由管理端审核。你可以先预填时长，项目通过后再进入时长审核。</p>'+
+      (prefillCount?'<p>此项目已有 '+formatNumber(prefillCount)+' 条预填记录。</p>':'')+
+      '<div class="actions"><button class="btn" value="cancel" autofocus>取消</button>'+
+      '<button class="btn" value="direct">'+direct+'</button>'+
+      '<button class="btn primary" value="prefill">'+(prefillCount?'检查预填时长':'先预填时长')+'</button></div></form>');
+    dialog.returnValue='';
+    dialog.addEventListener('close',()=>resolve(dialog.returnValue),{once:true});
+    dialog.showModal();
+  });
+}
+const projectPrefillForSubmission=id=>base+'/projects/'+id+'/prefill?submit=1';
 function showDialog(heading,body) {
   render(dialog,'<form method="dialog" class="dialog-body"><h2 id="dialog-title">'+e(heading)+'</h2>'+body+'<div><button class="btn">关闭</button></div></form>');
   dialog.showModal();
@@ -571,7 +586,7 @@ async function projectDetail(id,beijing=false) {
   const buttons=beijing?link('导出申报信息',downloadUrl('beijing'),'primary')+
     link('下载申报资料包',downloadUrl('package'))+link('项目详情',base+'/projects/'+p.id):
     activeActions('projects',p).replace(link('详情',base+'/projects/'+p.id,'small'),'')+
-    (!isAdmin&&editable(p.status)?btn('提交审核','review|pending|'+p.id+'|'+p.version,'primary'):'')+
+    (!isAdmin&&editable(p.status)?btn('提交审核','submit-project','primary'):'')+
     (isAdmin?link('申报预览',base+'/beijing/'+p.id):'');
   render(content,pagehead(beijing?'申报预览 · '+p.name:p.name,caption,buttons)+'<div class="stack">'+
     panel(beijing?'志愿北京申报资料':'项目资料',projectDescription(p,fields),
@@ -607,11 +622,23 @@ async function projectDetail(id,beijing=false) {
       finally {control.disabled=false;}
     });
   }
-  mountActions({review:(status,id,version)=>reviewBatch('projects',status,[{id,version}]),remove:(id,v)=>removeRecord('projects',id,v)});
+  mountActions({
+    'submit-project':async()=>{
+      const choice=await chooseProjectSubmission(p.prefillCount);
+      if(choice==='prefill') location.assign(projectPrefillForSubmission(p.id));
+      if(choice==='direct') {
+        await post('projects/batch',{items:[{id:p.id,version:p.version}],status:'pending'});
+        notify('项目已提交审核');
+        await refresh();
+      }
+    },
+    review:(status,id,version)=>reviewBatch('projects',status,[{id,version}]),remove:(id,v)=>removeRecord('projects',id,v)
+  });
 }
 async function projectPrefill(id) {
   const resource='projects/'+id+'/prefill', p=await get(resource);
   const detail=base+'/projects/'+id;
+  const submit=q.submit==='1'&&editable(p.status);
   const columns=[['活动日期','activity_date','date'],['志愿者姓名','volunteer_name','text','maxlength="100"'],
     ['志愿者编号（选填）','volunteer_number','text','maxlength="80"'],
     ['时长（小时）','hours','number','min="0" max="24" step="0.01"']];
@@ -619,13 +646,15 @@ async function projectPrefill(id) {
     input(name,record[name]??'',type,'aria-label="'+label+'" '+attrs+
       (type==='date'?' min="'+e(p.service_first)+'" max="'+e(p.service_last)+'"':''))+'</td>').join('')+
     '<td>'+btn('移除','prefill-remove','small danger')+'</td></tr>';
-  const body=p.editable?'<p class="prefill-hint">可选。项目获批后，已保存的记录会自动提交时长审核。</p>'+
+  const body=p.editable?'<p class="prefill-hint">'+(submit?'保存后，项目将进入待审核。项目获批后，预填记录会自动提交时长审核。':
+    '可选。项目获批后，已保存的记录会自动提交时长审核。')+'</p>'+
     (!p.service_first?'<p class="error">请先在项目中填写服务日期。</p>':'')+
     '<form id="prefill-form"><div class="table-wrap hour-entry-table prefill-table"><table><thead><tr>'+
     columns.map(([label])=>'<th scope="col">'+label+'</th>').join('')+'<th scope="col">操作</th></tr></thead>'+
     '<tbody>'+((p.rows.length?p.rows:[{}]).map(row).join(''))+'</tbody></table></div>'+
     '<p class="error" id="prefill-error" role="alert" hidden></p><div class="hour-entry-footer">'+btn('添加一行','prefill-add')+
-    '<div class="actions">'+link('返回项目',detail)+'<button class="btn primary" type="submit">保存预填时长</button></div></div></form>':
+    '<div class="actions">'+link('返回项目',detail)+'<button class="btn primary" type="submit">'+
+      (submit?'保存时长并提交项目':'保存预填时长')+'</button></div></div></form>':
     '<p>该项目已完成审核。</p>'+link('前往时长录入',base+'/hours/new');
   render(content,pagehead('预填志愿时长',p.number+' · '+p.name,link('项目详情',detail))+panel('志愿者与时长',body));
   if(!p.editable) return;
@@ -649,7 +678,7 @@ async function projectPrefill(id) {
     save.disabled=true;
     errorAt(form.querySelector('#prefill-error'),'');
     try {
-      await post(resource,{version:p.version,rows:values},'PUT');
+      await post(resource,{version:p.version,rows:values,...(submit?{submit:true}:{})},'PUT');
       location.assign(detail);
     } catch(error) {
       const target=form.querySelector('#prefill-error');
@@ -799,16 +828,29 @@ async function projectForm(id) {
       version:p.version,submit:destination==='submit',note:inputs.note,fields,poster:p.poster,pictures:p.pictures,
       positions:[...jobs.children].map(j=>({name:named(j,'jobName'),headcount:named(j,'headcount'),description:named(j,'jobDescription'),
         age_min:named(j,'ageMin'),age_max:named(j,'ageMax')}))};
-    if((destination==='submit'||id&&isAdmin&&(p.status!==inputs.status||p.department_id!==Number(inputs.department_id)))&&
-      !await ask({title:'确认保存项目',body:'<p>'+e(destination==='submit'?'项目提交后进入待审核。':
-        (p.department_id!==Number(inputs.department_id)?'变更所属部门会同时转移项目的有效时长记录。':'此次保存将变更项目状态。'))+'</p>'})) return;
-    form.querySelectorAll('button[type=submit],.form-actions button').forEach(b=>b.disabled=true);
+    const submitButtons=form.querySelectorAll('.form-actions button');
+    if([...submitButtons].some(button=>button.disabled)) return;
+    submitButtons.forEach(b=>b.disabled=true);
+    const target=form.querySelector('#project-error');
+    errorAt(target,'');
     try {
+      let prefillForSubmission=false;
+      if(destination==='submit') {
+        const choice=await chooseProjectSubmission(p.prefillCount);
+        if(choice!=='direct'&&choice!=='prefill') return;
+        prefillForSubmission=choice==='prefill';
+        payload.submit=!prefillForSubmission;
+        if(prefillForSubmission) payload.prepareSubmission=true;
+      }
+      if(id&&isAdmin&&(p.status!==inputs.status||p.department_id!==Number(inputs.department_id))&&
+        !await ask({title:'确认保存项目',body:'<p>'+e(p.department_id!==Number(inputs.department_id)?
+          '变更所属部门会同时转移项目的有效时长记录。':'此次保存将变更项目状态。')+'</p>'})) return;
       const saved=await post(id?'projects/'+id:'projects',payload,id?'PUT':'POST');
-      location.assign(base+'/projects/'+saved.id+(destination==='prefill'?'/prefill':''));
+      location.assign(prefillForSubmission?projectPrefillForSubmission(saved.id):
+        base+'/projects/'+saved.id+(destination==='prefill'?'/prefill':''));
     } catch(error) {
-      const target=form.querySelector('#project-error');errorAt(target,error.message);target.scrollIntoView({block:'nearest'});
-    } finally {form.querySelectorAll('.form-actions button').forEach(b=>b.disabled=false);}
+      errorAt(target,error.message);target.scrollIntoView({block:'nearest'});
+    } finally {submitButtons.forEach(b=>b.disabled=false);}
   });
 }
 function projectLookup(id,archived=false) {
